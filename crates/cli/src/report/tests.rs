@@ -19,6 +19,7 @@ fn line(label: &str, id: &str, main: Cell, subagents: Cell) -> Line {
         main,
         subagents,
         models: Vec::new(),
+        texts: Vec::new(),
     }
 }
 
@@ -179,4 +180,109 @@ fn every_line_fits_in_80_columns() {
         text.contains("  A very long label that go... (common check) 12,345 of 123,456 9,999"),
         "{text}"
     );
+}
+
+#[test]
+fn markdown_table() {
+    let text = markdown(&sample(), 8, 30, 212, false);
+    assert_eq!(
+        text,
+        format!(
+            "\
+Last 30 days, 212 sessions
+
+| Result | Rule | Model | Main agent | Subagents |
+| --- | --- | --- | --- | --- |
+| Broken | Never use npx | All models | **9 of 120** | **2 of 310** |
+| | | claude-opus-5-5 | **5 of 80** | **2 of 300** |
+| | | claude-sonnet-5-6 | **4 of 40** | 0 of 10 |
+| Broken | No em dashes in replies (common check) | All models | **4 of 2,310** | no check |
+| Broken | No shouting | All models | **1 of 900** | not loaded |
+| Followed | Never edit generated files | All models | 0 of 341 | 0 of 1,204 |
+| Not enough data | No WIP commits | All models | 0 of 3 | 0 of 5 |
+
+2 of 50 means 2 breaks in 50 checks.
+A common check is not in your rule files. Claude was never told it.
+8 rules need human judgment.
+
+Made with yourowneval {}.
+",
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+}
+
+#[test]
+fn markdown_shows_the_rule_text_only_when_asked() {
+    let mut lines = sample();
+    lines[3].texts = vec![
+        "never use npx, use pnpm".to_string(),
+        "Do not run npx".to_string(),
+    ];
+    let without = markdown(&lines, 0, 30, 1, false);
+    assert!(!without.contains("use pnpm"), "{without}");
+    let with = markdown(&lines, 0, 30, 1, true);
+    assert!(
+        with.contains(
+            "| Result | Rule | Rule text | Model | Main agent | Subagents |\n\
+             | --- | --- | --- | --- | --- | --- |\n\
+             | Broken | Never use npx | never use npx, use pnpm / Do not run npx | All models |"
+        ),
+        "{with}"
+    );
+    assert!(
+        with.contains("| | | | claude-opus-5-5 | **5 of 80** |"),
+        "{with}"
+    );
+    assert!(
+        with.contains("| Broken | No em dashes in replies (common check) | | All models |"),
+        "{with}"
+    );
+}
+
+/// The `|` signs that end a cell: the ones without a `\` before them.
+fn cells(row: &str) -> usize {
+    let mut count = 0;
+    let mut escaped = false;
+    for c in row.chars() {
+        if c == '|' && !escaped {
+            count += 1;
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    count
+}
+
+#[test]
+fn a_label_with_a_bar_or_a_new_line_keeps_the_table() {
+    let mut odd = line(
+        "Never | pipe\nor\r\n  break <!-- here",
+        "odd",
+        cell(1, 2),
+        cell(0, 0),
+    );
+    odd.texts = vec!["a | b\n\nc \\".to_string()];
+    odd.models = vec![
+        ("model|x".to_string(), cell(1, 1), cell(0, 0)),
+        ("model\ny".to_string(), cell(0, 1), cell(0, 0)),
+    ];
+    for with_text in [false, true] {
+        let text = markdown(std::slice::from_ref(&odd), 0, 30, 1, with_text);
+        let rows: Vec<&str> = text.lines().filter(|row| row.starts_with('|')).collect();
+        assert_eq!(rows.len(), 5, "{text}");
+        let width = if with_text { 7 } else { 6 };
+        for row in &rows {
+            assert_eq!(cells(row), width, "{row}");
+            assert!(row.ends_with(" |"), "{row}");
+        }
+        assert!(
+            rows[2].contains("| Never \\| pipe or break &lt;!-- here |"),
+            "{text}"
+        );
+        assert!(rows[3].contains("| model\\|x |"), "{text}");
+        assert!(rows[4].contains("| model y |"), "{text}");
+        if with_text {
+            assert!(rows[2].contains("| a \\| b c \\\\ |"), "{text}");
+        }
+    }
 }

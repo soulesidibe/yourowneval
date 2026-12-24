@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use yourowneval_core::{paths, rules};
 
 mod init;
+mod json;
 mod report;
 mod show;
 
@@ -36,7 +37,18 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Show which rules were followed and which were broken. This is the default.
-    Report,
+    #[command(group(clap::ArgGroup::new("format").args(["markdown", "json"])))]
+    Report {
+        /// Print a Markdown table to paste in an issue or a post.
+        #[arg(long)]
+        markdown: bool,
+        /// Print one JSON object for other tools.
+        #[arg(long)]
+        json: bool,
+        /// Add the text of each rule to the Markdown or the JSON.
+        #[arg(long, requires = "format")]
+        with_rule_text: bool,
+    },
     /// Suggest the rules of your rule files that can be checked.
     Init {
         /// Accept all suggestions without asking.
@@ -64,10 +76,33 @@ fn main() -> ExitCode {
             std::env::var_os("NO_COLOR"),
         ),
     };
-    let result = match cli.command.unwrap_or(Command::Report) {
-        Command::Report => paths().and_then(|(home, root)| {
-            report::run(cli.days, &cli.logs.unwrap_or(root), &home, style)
-        }),
+    let default = Command::Report {
+        markdown: false,
+        json: false,
+        with_rule_text: false,
+    };
+    let result = match cli.command.unwrap_or(default) {
+        Command::Report {
+            markdown,
+            json,
+            with_rule_text,
+        } => {
+            let format = match (markdown, json) {
+                (true, _) => report::Format::Markdown,
+                (_, true) => report::Format::Json,
+                _ => report::Format::Text,
+            };
+            paths().and_then(|(home, root)| {
+                report::run(
+                    cli.days,
+                    &cli.logs.unwrap_or(root),
+                    &home,
+                    style,
+                    format,
+                    with_rule_text,
+                )
+            })
+        }
         Command::Show { rule_id, limit } => paths().and_then(|(home, root)| {
             show::run(
                 &rule_id,

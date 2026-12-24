@@ -26,6 +26,9 @@ pub struct RuleResult<'a> {
     /// counts once, when any of these rules was loaded.
     pub merged: Vec<&'a Rule>,
     pub groups: BTreeMap<GroupKey, Counts>,
+    /// The same counts over the whole period, so that a session of two
+    /// weeks counts once.
+    pub totals: BTreeMap<AgentKey, Counts>,
     /// Sorted by time.
     pub breaks: Vec<Break>,
     /// The rule counted for at least one event of the main agent.
@@ -38,6 +41,13 @@ pub struct RuleResult<'a> {
 pub struct GroupKey {
     /// In UTC.
     pub week: IsoWeek,
+    pub model: String,
+    /// A subagent, or else the main agent.
+    pub subagent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AgentKey {
     pub model: String,
     /// A subagent, or else the main agent.
     pub subagent: bool,
@@ -116,6 +126,38 @@ struct Group<'e> {
     broken: HashSet<&'e str>,
 }
 
+impl<'e> Group<'e> {
+    fn count(&mut self, event: &'e Event, effort: &Option<String>, outcome: &Outcome) {
+        self.counts.versions.extend(event.version.clone());
+        self.counts.efforts.extend(effort.clone());
+        match outcome {
+            Outcome::NotReadable => self.counts.message_not_readable += 1,
+            Outcome::Followed => {
+                self.counts.checks += 1;
+                self.checked.insert(&event.session);
+            }
+            Outcome::Broken(_) => {
+                self.counts.checks += 1;
+                self.counts.breaks += 1;
+                self.checked.insert(&event.session);
+                self.broken.insert(&event.session);
+            }
+        }
+    }
+}
+
+/// The counts of each group, with the number of sessions.
+fn finish<K: Ord>(groups: BTreeMap<K, Group>) -> BTreeMap<K, Counts> {
+    groups
+        .into_iter()
+        .map(|(key, mut group)| {
+            group.counts.sessions_checked = group.checked.len();
+            group.counts.sessions_broken = group.broken.len();
+            (key, group.counts)
+        })
+        .collect()
+}
+
 /// Checks each rule alone against `events`, sorted by time as the reader
 /// gives them.
 pub fn check<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
@@ -153,6 +195,7 @@ fn check_sets<'a>(sets: Vec<Vec<&'a Rule>>, events: &[Event]) -> Vec<RuleResult<
                 .collect();
             let (mut loaded_main, mut loaded_subagent) = (false, false);
             let mut groups: BTreeMap<GroupKey, Group> = BTreeMap::new();
+            let mut totals: BTreeMap<AgentKey, Group> = BTreeMap::new();
             let mut breaks = Vec::new();
             for event in events {
                 let EventKind::Assistant {
@@ -184,46 +227,34 @@ fn check_sets<'a>(sets: Vec<Vec<&'a Rule>>, events: &[Event]) -> Vec<RuleResult<
                     model: model.clone(),
                     subagent,
                 };
+                let total_key = AgentKey {
+                    model: model.clone(),
+                    subagent,
+                };
                 let group = groups.entry(key).or_default();
-                group.counts.versions.extend(event.version.clone());
-                group.counts.efforts.extend(effort.clone());
+                let total = totals.entry(total_key).or_default();
                 for outcome in outcomes {
-                    match outcome {
-                        Outcome::NotReadable => group.counts.message_not_readable += 1,
-                        Outcome::Followed => {
-                            group.counts.checks += 1;
-                            group.checked.insert(&event.session);
-                        }
-                        Outcome::Broken(found) => {
-                            group.counts.checks += 1;
-                            group.counts.breaks += 1;
-                            group.checked.insert(&event.session);
-                            group.broken.insert(&event.session);
-                            breaks.push(Break {
-                                time: event.time,
-                                model: model.clone(),
-                                session: event.session.clone(),
-                                subagent,
-                                before: found.before,
-                                matched: found.matched,
-                                after: found.after,
-                            });
-                        }
+                    for group in [&mut *group, &mut *total] {
+                        group.count(event, effort, &outcome);
+                    }
+                    if let Outcome::Broken(found) = outcome {
+                        breaks.push(Break {
+                            time: event.time,
+                            model: model.clone(),
+                            session: event.session.clone(),
+                            subagent,
+                            before: found.before,
+                            matched: found.matched,
+                            after: found.after,
+                        });
                     }
                 }
             }
-            let groups = groups
-                .into_iter()
-                .map(|(key, mut group)| {
-                    group.counts.sessions_checked = group.checked.len();
-                    group.counts.sessions_broken = group.broken.len();
-                    (key, group.counts)
-                })
-                .collect();
             RuleResult {
                 rule,
                 merged: set[1..].to_vec(),
-                groups,
+                groups: finish(groups),
+                totals: finish(totals),
                 breaks,
                 loaded_main,
                 loaded_subagent,

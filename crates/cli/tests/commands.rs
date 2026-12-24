@@ -264,6 +264,155 @@ See each break: yourowneval show no-npx
 }
 
 #[test]
+fn report_as_markdown() {
+    let home = home_with("markdown", RULES);
+    let before = snapshot(&home.path);
+    let output = home.run(&["report", "--markdown", "--days", "36500"]);
+    assert_eq!(stderr(&output), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "\
+Last 36,500 days, 1 session
+
+| Result | Rule | Model | Main agent | Subagents |
+| --- | --- | --- | --- | --- |
+| Broken | Never use npx | All models | **1 of 2** | **1 of 1** |
+| | | claude-opus-5-5 | **1 of 2** | no check |
+| | | claude-sonnet-5-6 | no check | **1 of 1** |
+| Broken | No em dashes in replies (common check) | All models | **1 of 1** | 0 of 1 |
+| | | claude-opus-5-5 | **1 of 1** | no check |
+| | | claude-sonnet-5-6 | no check | 0 of 1 |
+| Not enough data | Do not edit dist | All models | 0 of 1 | no check |
+
+2 of 50 means 2 breaks in 50 checks.
+A common check is not in your rule files. Claude was never told it.
+1 rule needs human judgment.
+
+Made with yourowneval {}.
+",
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    assert_no_path(&home, &output);
+
+    let with = run_ok(
+        &home,
+        &[
+            "report",
+            "--markdown",
+            "--with-rule-text",
+            "--days",
+            "36500",
+        ],
+    );
+    assert!(
+        with.contains(
+            "| Broken | Never use npx | never use npx, use pnpm / Do not run npx | All models |"
+        ),
+        "{with}"
+    );
+    assert_eq!(snapshot(&home.path), before, "the report changed a file");
+}
+
+#[test]
+fn report_as_json() {
+    let home = home_with("json", RULES);
+    let before = snapshot(&home.path);
+    let output = home.run(&["report", "--json", "--days", "36500"]);
+    assert_eq!(stderr(&output), "");
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["tool_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(value["window_days"], 36_500);
+    assert_eq!(value["sessions"], 1);
+    assert_eq!(value["judgment_rules"], 1);
+    let at = value["generated_at"].as_str().unwrap();
+    assert!(at.len() == 20 && at.ends_with('Z'), "{at}");
+    assert_eq!(
+        value["skipped"],
+        serde_json::json!({"damaged_lines": 0, "unknown_format": 0,
+            "message_not_readable": 0, "unreadable_files": 0})
+    );
+    // Each rule of rules.toml, also the two that check the same thing.
+    let ids: Vec<&str> = value["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["no-npx", "no-em-dash", "no-dist", "never-npx"]);
+    assert_eq!(
+        value["rules"][0],
+        serde_json::json!({"id": "no-npx", "label": "Never use npx",
+            "type": "forbidden_command", "from_rule_file": true, "counts": [
+            {"model": "claude-opus-5-5", "agent": "main", "checks": 2, "breaks": 1,
+                "sessions": 1, "broken_sessions": 1},
+            {"model": "claude-sonnet-5-6", "agent": "subagent", "checks": 1, "breaks": 1,
+                "sessions": 1, "broken_sessions": 1}]})
+    );
+    assert_eq!(value["rules"][1]["from_rule_file"], false);
+    assert!(!text.contains("use pnpm"), "{text}");
+    assert_no_path(&home, &output);
+
+    let with = run_ok(
+        &home,
+        &["report", "--json", "--with-rule-text", "--days", "36500"],
+    );
+    let value: serde_json::Value = serde_json::from_str(&with).unwrap();
+    assert_eq!(value["rules"][0]["text"], "never use npx, use pnpm");
+    assert_eq!(snapshot(&home.path), before, "the report changed a file");
+}
+
+/// In the Markdown and the JSON, no report is an error: the standard output
+/// stays empty and the exit code is not 0.
+#[test]
+fn json_and_markdown_errors_go_to_the_standard_error() {
+    let no_rules = home_with("json-no-rules", RULES);
+    fs::remove_dir_all(no_rules.path.join("eval")).unwrap();
+    let wrong = home_with(
+        "json-wrong",
+        "[[rule]]\nid = \"no-npx\"\nlabel = \"Never use npx\"\ntype = \"forbidden\"\n",
+    );
+    let no_logs = FakeHome::new("json-no-logs");
+    let file = home_with("json-file", RULES);
+    let not_a_folder = file.path.join("eval/rules.toml");
+    let cases = [
+        (&no_logs, vec![], NO_LOG.trim_end()),
+        (
+            &no_rules,
+            vec![],
+            "Cannot find rules.toml in the folder of yourowneval.\nRun yourowneval init first.",
+        ),
+        (
+            &wrong,
+            vec![],
+            "Cannot use rules.toml. Line 4: The type forbidden is not known. \
+             Use forbidden_command, protected_files, commit_message or reply_text.",
+        ),
+        (
+            &file,
+            vec!["--logs", not_a_folder.to_str().unwrap()],
+            "The log folder is not a folder.",
+        ),
+    ];
+    for (home, extra, message) in cases {
+        for format in ["--json", "--markdown"] {
+            let mut args = vec!["report", format, "--days", "36500"];
+            args.extend(&extra);
+            let output = home.run(&args);
+            assert_eq!(stdout(&output), "", "args: {args:?}");
+            assert_eq!(stderr(&output), format!("{message}\n"), "args: {args:?}");
+            assert_eq!(output.status.code(), Some(1), "args: {args:?}");
+        }
+    }
+}
+
+#[test]
 fn report_with_logs_and_no_rules_file_tells_to_run_init() {
     let home = home_with("report-no-init", RULES);
     fs::remove_dir_all(home.path.join("eval")).unwrap();

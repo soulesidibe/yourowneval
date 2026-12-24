@@ -267,6 +267,8 @@ name = "yourowneval"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "serde",
+ "serde_json",
  "yourowneval_core",
 ]
 

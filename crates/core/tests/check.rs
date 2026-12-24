@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use yourowneval_core::check::{Break, GroupKey, RuleResult, check, check_merged};
+use yourowneval_core::check::{AgentKey, Break, GroupKey, RuleResult, check, check_merged};
 use yourowneval_core::logs::{IsoWeek, Logs, Timestamp, read};
 use yourowneval_core::rules::{Rule, parse};
 
@@ -647,4 +647,47 @@ fn a_result_tells_which_agents_had_the_rule() {
     let results = check_merged(&rules, &logs.events);
     assert!(results[0].loaded_main);
     assert!(!results[0].loaded_subagent);
+}
+
+#[test]
+fn totals_of_the_period_count_a_session_over_two_weeks_once() {
+    let dir = TempDir::new("two-weeks");
+    let rules = parse(
+        "[[rule]]\nid = \"no-npx\"\nlabel = \"Never use npx\"\n\
+         type = \"forbidden_command\"\ncommands = [\"npx\"]\n",
+    )
+    .unwrap()
+    .rules;
+    let call = |uuid: &str, at: String, command: &str| {
+        let block = json!({"type": "tool_use", "id": format!("tool-{uuid}"), "name": "Bash",
+            "input": {"command": command}});
+        assistant(uuid, "s1", at, "claude-opus-5-5", block)
+    };
+    // 2026-12-06 is a Sunday and 2026-12-07 a Monday.
+    dir.write(
+        "-work-app/s1.jsonl",
+        &[
+            call("a1", time(6, "23:59"), "npx a"),
+            call("a2", time(7, "00:01"), "pnpm b"),
+        ],
+    );
+    let now = at(10, "12:00");
+    let logs = read(&dir.0, 30, UNIX_EPOCH + Duration::from_millis(now.0 as u64)).unwrap();
+    let results = check(&rules, &logs.events);
+    assert_eq!(results[0].groups.len(), 2);
+    let key = AgentKey {
+        model: "claude-opus-5-5".to_string(),
+        subagent: false,
+    };
+    assert_eq!(results[0].totals.keys().collect::<Vec<_>>(), [&key]);
+    let total = &results[0].totals[&key];
+    assert_eq!(
+        (
+            total.checks,
+            total.breaks,
+            total.sessions_checked,
+            total.sessions_broken
+        ),
+        (2, 1, 1, 1)
+    );
 }

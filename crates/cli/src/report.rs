@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::SystemTime;
 
-use yourowneval_core::check::{RuleResult, check_merged};
+use yourowneval_core::check::{RuleResult, check, check_merged};
 use yourowneval_core::init::COMMON;
 use yourowneval_core::logs::{self, Event};
 use yourowneval_core::rules::{self, Check};
 
-use crate::{Style, number, plural};
+use crate::{Style, json, number, plural};
 
 /// Fewer checks than this, with no break, say nothing yet.
 const ENOUGH: usize = 10;
@@ -20,17 +20,37 @@ const ENOUGH: usize = 10;
 const LABEL: usize = 46;
 const MAIN: usize = 18;
 
-pub fn run(days: u32, root: &Path, tool_home: &Path, style: Style) -> Result<String, String> {
-    let logs = match logs::read(root, days, SystemTime::now()) {
+const NO_LOG: &str = "No Claude Code log was found.\n\
+                      If your logs are in another folder, use --logs <folder>.\n";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Text,
+    Markdown,
+    Json,
+}
+
+pub fn run(
+    days: u32,
+    root: &Path,
+    tool_home: &Path,
+    style: Style,
+    format: Format,
+    with_text: bool,
+) -> Result<String, String> {
+    let now = SystemTime::now();
+    let logs = match logs::read(root, days, now) {
         Ok(logs) if logs.stats.files > 0 => logs,
-        Ok(_) | Err(logs::Error::MissingFolder) => {
-            return Ok("No Claude Code log was found.\n\
-                 If your logs are in another folder, use --logs <folder>.\n"
-                .to_string());
+        // A tool that reads the Markdown or the JSON expects a report, so
+        // no report is an error there.
+        Ok(_) | Err(logs::Error::MissingFolder) if format == Format::Text => {
+            return Ok(NO_LOG.to_string());
         }
+        Ok(_) | Err(logs::Error::MissingFolder) => return Err(NO_LOG.trim_end().to_string()),
         Err(error) => return Err(error.to_string()),
     };
-    if !logs.warnings.is_empty() {
+    // The JSON tells the skipped lines in its own fields.
+    if !logs.warnings.is_empty() && format != Format::Json {
         eprintln!(
             "Skipped {} log lines or files that could not be read.",
             logs.warnings.len()
@@ -39,6 +59,12 @@ pub fn run(days: u32, root: &Path, tool_home: &Path, style: Style) -> Result<Str
     let sessions = sessions(&logs.events);
     let file = match rules::read(tool_home) {
         Ok(file) => file,
+        Err(rules::Error::Missing) if format != Format::Text => {
+            return Err(format!(
+                "{}\nRun yourowneval init first.",
+                rules::Error::Missing
+            ));
+        }
         Err(rules::Error::Missing) => {
             return Ok(format!(
                 "Found {} in the last {}.\n\
@@ -49,6 +75,38 @@ pub fn run(days: u32, root: &Path, tool_home: &Path, style: Style) -> Result<Str
         }
         Err(error) => return Err(error.to_string()),
     };
+    match format {
+        Format::Json => {
+            // One entry for each rule of rules.toml, so that a tool finds
+            // each id, also when two rules check the same thing.
+            let results = check(&file.rules, &logs.events);
+            let input = json::Input {
+                days,
+                sessions,
+                judgment: file.judgment.len(),
+                stats: &logs.stats,
+                now,
+            };
+            return json::render(&results, &input, with_text);
+        }
+        Format::Markdown if file.rules.is_empty() => {
+            return Ok(
+                header(days, sessions) + "No rule in rules.toml can be checked by a script.\n"
+            );
+        }
+        Format::Markdown => {
+            let results = check_merged(&file.rules, &logs.events);
+            let lines: Vec<Line> = results.iter().map(Line::new).collect();
+            return Ok(markdown(
+                &lines,
+                file.judgment.len(),
+                days,
+                sessions,
+                with_text,
+            ));
+        }
+        Format::Text => {}
+    }
     let mut out = header(days, sessions);
     if file.rules.is_empty() {
         out.push_str("No rule in rules.toml can be checked by a script.\n");
@@ -97,6 +155,8 @@ pub struct Line {
     pub subagents: Cell,
     /// Each model, with the main agent and the subagents, sorted by name.
     pub models: Vec<(String, Cell, Cell)>,
+    /// The texts of the rules in the rule files, none for a common check.
+    pub texts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +213,10 @@ impl Line {
             subagents,
             // One model says nothing more than the line of the rule.
             models: if models.len() > 1 { models } else { Vec::new() },
+            texts: std::iter::once(result.rule)
+                .chain(result.merged.iter().copied())
+                .filter_map(|rule| rule.text.clone())
+                .collect(),
         }
     }
 
@@ -183,8 +247,8 @@ impl Cell {
     }
 }
 
-/// The sections of the report and the next step.
-pub fn render(lines: &[Line], judgment: usize, days: u32, style: Style) -> String {
+/// The broken lines, the followed lines and the lines with too few checks.
+fn sections(lines: &[Line]) -> (Vec<&Line>, Vec<&Line>, Vec<&Line>) {
     let mut broken: Vec<&Line> = lines.iter().filter(|l| l.breaks() > 0).collect();
     // The highest share of breaks first. Stable, so equal lines keep the
     // order of rules.toml.
@@ -197,6 +261,120 @@ pub fn render(lines: &[Line], judgment: usize, days: u32, style: Style) -> Strin
         .iter()
         .filter(|l| l.breaks() == 0)
         .partition(|l| l.checks() >= ENOUGH);
+    (broken, followed, few)
+}
+
+/// The report as a Markdown table, to paste in an issue or a post. It holds
+/// the rule texts only when `with_text` is set.
+pub fn markdown(
+    lines: &[Line],
+    judgment: usize,
+    days: u32,
+    sessions: usize,
+    with_text: bool,
+) -> String {
+    let (broken, followed, few) = sections(lines);
+    let mut out = header(days, sessions);
+    let mut titles = vec!["Result", "Rule"];
+    if with_text {
+        titles.push("Rule text");
+    }
+    titles.extend(["Model", "Main agent", "Subagents"]);
+    out.push_str(&table_row(titles.iter().map(|t| t.to_string())));
+    out.push_str(&table_row(titles.iter().map(|_| "---".to_string())));
+    for (result, lines) in [
+        ("Broken", &broken),
+        ("Followed", &followed),
+        ("Not enough data", &few),
+    ] {
+        for line in lines.iter() {
+            let mark = if line.common { " (common check)" } else { "" };
+            let mut cells = vec![
+                result.to_string(),
+                format!("{}{mark}", markdown_text(&line.label)),
+            ];
+            if with_text {
+                let texts: Vec<String> = line.texts.iter().map(|t| markdown_text(t)).collect();
+                cells.push(texts.join(" / "));
+            }
+            cells.extend([
+                "All models".to_string(),
+                markdown_cell(line.main),
+                markdown_cell(line.subagents),
+            ]);
+            out.push_str(&table_row(cells.into_iter()));
+            for (model, main, sub) in &line.models {
+                let mut cells = vec![String::new(); if with_text { 3 } else { 2 }];
+                cells.extend([
+                    markdown_text(model),
+                    markdown_cell(*main),
+                    markdown_cell(*sub),
+                ]);
+                out.push_str(&table_row(cells.into_iter()));
+            }
+        }
+    }
+    out.push('\n');
+    if lines.iter().any(|l| l.checks() > 0) {
+        out.push_str("2 of 50 means 2 breaks in 50 checks.\n");
+    }
+    if lines.iter().any(|l| l.common) {
+        out.push_str("A common check is not in your rule files. Claude was never told it.\n");
+    }
+    match judgment {
+        0 => {}
+        1 => out.push_str("1 rule needs human judgment.\n"),
+        n => out.push_str(&format!("{} rules need human judgment.\n", number(n))),
+    }
+    out.push_str(&format!(
+        "\nMade with yourowneval {}.\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    out
+}
+
+fn table_row(cells: impl Iterator<Item = String>) -> String {
+    let mut row = String::from("|");
+    for cell in cells {
+        if cell.is_empty() {
+            row.push_str(" |");
+        } else {
+            row.push_str(&format!(" {cell} |"));
+        }
+    }
+    row.push('\n');
+    row
+}
+
+fn markdown_cell(cell: Cell) -> String {
+    if cell.breaks > 0 {
+        format!("**{}**", cell.text())
+    } else {
+        cell.text()
+    }
+}
+
+/// A text of the user or of a log on one line, so that it stays in its
+/// cell: a new line would end the row, a `|` would end the cell and `<`
+/// could start an HTML comment that hides the rest of the table.
+fn markdown_text(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out = String::new();
+    for c in words.join(" ").chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            '<' => out.push_str("&lt;"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The sections of the report and the next step.
+pub fn render(lines: &[Line], judgment: usize, days: u32, style: Style) -> String {
+    let (broken, followed, few) = sections(lines);
 
     let mut out = String::new();
     let mut first = true;

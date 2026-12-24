@@ -99,17 +99,22 @@ fn each_wrong_value_gives_its_line_and_reason() {
         (
             rule("type = \"commit_message\"\nforbidden = [\n  \"ok\",\n  \"(open\",\n]"),
             7,
-            "The regular expression (open is not valid: unclosed group.",
+            "This regular expression is not valid: unclosed group.",
         ),
         (
             rule("type = \"protected_files\"\nfiles = [\"a/***\"]"),
             5,
-            "The glob a/*** is not valid: wildcards are either regular `*` or recursive `**`.",
+            "This glob is not valid: wildcards are either regular `*` or recursive `**`.",
         ),
         (
             rule("type = \"forbidden_command\"\ncommands = [\"--no-verify\"]"),
             5,
-            "The command --no-verify must start with a program name.",
+            "This command must start with a program name.",
+        ),
+        (
+            rule("type = \"protected_files\"\nfiles = \"/home/me/hidden\""),
+            5,
+            "Invalid type: a string, expected a sequence.",
         ),
         (
             rule("type = \"forbidden_command\"\ncommands = [\"  \"]"),

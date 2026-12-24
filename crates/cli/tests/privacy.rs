@@ -1,0 +1,281 @@
+//! No output may show a private part of the logs or of rules.toml. Each
+//! private place holds its own secret word, so a failure tells which place
+//! leaked.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// Each private place and its secret word.
+const SECRETS: [(&str, &str); 12] = [
+    ("folder name", "zebrafolder"),
+    ("file name", "quokkafile"),
+    ("cwd", "narwhalcwd"),
+    ("branch", "axolotlbranch"),
+    ("session number", "pangolinsession"),
+    ("rule text", "wombatrule"),
+    ("judgment text", "ibexjudgment"),
+    ("protected path", "ocelotpath"),
+    ("command", "capybaracommand"),
+    ("reply", "lemurreply"),
+    ("commit message", "tapirmessage"),
+    ("damaged line", "jackaldamaged"),
+];
+
+const RULES: &str = r#"[[rule]]
+id = "no-npx"
+label = "Never use npx"
+text = "Never use npx, wombatrule"
+type = "forbidden_command"
+commands = ["npx"]
+
+[[rule]]
+id = "no-src"
+label = "Do not edit the sources"
+text = "Do not edit the sources, wombatrule"
+type = "protected_files"
+files = ["/work/ocelotpath/**"]
+
+[[rule]]
+id = "no-tapir"
+label = "No animal in commits"
+text = "No animal in commits, wombatrule"
+type = "commit_message"
+forbidden = ["tapir"]
+
+[[rule]]
+id = "no-lemur"
+label = "No animal in replies"
+text = "No animal in replies, wombatrule"
+type = "reply_text"
+forbidden = ["lemur"]
+
+[[judgment]]
+text = "Keep ibexjudgment short."
+"#;
+
+const CLAUDE_MD: &str = "- Never use npx, wombatrule\\n- Do not edit the sources, wombatrule\\n\
+    - No animal in commits, wombatrule\\n- No animal in replies, wombatrule\\n\
+    - Keep ibexjudgment short.\\n";
+
+/// A record of session `pangolinsession`, with the fields that every record
+/// of Claude Code has.
+fn record(uuid: &str, minute: u32, body: &str) -> String {
+    format!(
+        "{{\"uuid\":\"{uuid}\",\"timestamp\":\"2026-12-01T09:{minute:02}:00.000Z\",\
+         \"sessionId\":\"pangolinsession\",\"cwd\":\"/work/narwhalcwd\",\
+         \"gitBranch\":\"axolotlbranch\",{body}}}\n"
+    )
+}
+
+fn call(uuid: &str, minute: u32, name: &str, input: &str) -> String {
+    record(
+        uuid,
+        minute,
+        &format!(
+            "\"type\":\"assistant\",\"version\":\"2.1.330\",\"message\":{{\"model\":\"claude-opus-5-5\",\
+             \"content\":[{{\"type\":\"tool_use\",\"id\":\"t-{uuid}\",\"name\":\"{name}\",\"input\":{input}}}]}}"
+        ),
+    )
+}
+
+fn instructions(uuid: &str, minute: u32) -> String {
+    record(
+        uuid,
+        minute,
+        &format!(
+            "\"type\":\"attachment\",\"attachment\":{{\"type\":\"instructions\",\"files\":[{{\
+             \"path\":\"/work/narwhalcwd/CLAUDE.md\",\"type\":\"Project\",\"content\":\"{CLAUDE_MD}\"}}]}}"
+        ),
+    )
+}
+
+fn reply(uuid: &str, minute: u32) -> String {
+    record(
+        uuid,
+        minute,
+        "\"type\":\"assistant\",\"version\":\"2.1.330\",\"message\":{\"model\":\"claude-opus-5-5\",\
+         \"content\":[{\"type\":\"text\",\"text\":\"Done, lemurreply.\"}]}",
+    )
+}
+
+/// The main agent breaks each rule once and its log ends with a damaged
+/// line.
+fn log() -> String {
+    [
+        instructions("r1", 0),
+        call("a1", 1, "Bash", r#"{"command":"npx capybaracommand"}"#),
+        call(
+            "a2",
+            2,
+            "Edit",
+            r#"{"file_path":"/work/ocelotpath/main.rs","old_string":"a","new_string":"b"}"#,
+        ),
+        call(
+            "a3",
+            3,
+            "Bash",
+            r#"{"command":"git commit -m \"tapirmessage\""}"#,
+        ),
+        reply("a4", 4),
+        "{\"type\":\"assistant\",\"uuid\":\"a5\",\"text\":\"jackaldamaged\n".to_string(),
+    ]
+    .concat()
+}
+
+/// A home folder with the logs and `rules`, removed at the end of the test.
+struct Home {
+    path: PathBuf,
+}
+
+impl Home {
+    fn new(name: &str, rules: Option<&str>) -> Home {
+        let path =
+            std::env::temp_dir().join(format!("yourowneval-privacy-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        // A log file has the name of its session, so the file name is
+        // tested on a subagent log.
+        let project = path.join("claude/projects/-work-zebrafolder");
+        let subagents = project.join("pangolinsession/subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(project.join("pangolinsession.jsonl"), log()).unwrap();
+        fs::write(
+            subagents.join("agent-quokkafile.jsonl"),
+            instructions("r2", 5) + &reply("b1", 6),
+        )
+        .unwrap();
+        fs::create_dir_all(path.join("eval")).unwrap();
+        if let Some(rules) = rules {
+            fs::write(path.join("eval/rules.toml"), rules).unwrap();
+        }
+        Home { path }
+    }
+
+    /// The standard output and the standard error together.
+    fn run(&self, args: &[&str]) -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_yourowneval"))
+            .args(args)
+            .env("HOME", &self.path)
+            .env("USERPROFILE", &self.path)
+            .env("YOUROWNEVAL_HOME", self.path.join("eval"))
+            .env("CLAUDE_CONFIG_DIR", self.path.join("claude"))
+            .current_dir(&self.path)
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn assert_private(args: &[&str], text: &str) {
+    for (place, word) in SECRETS {
+        assert!(
+            !text.contains(word),
+            "args {args:?} show the {place}: {text}"
+        );
+    }
+    assert!(
+        !text.contains("/work/"),
+        "args {args:?} show a path: {text}"
+    );
+}
+
+const ALL: [&str; 2] = ["--days", "36500"];
+
+/// The outputs that are made to be shared.
+const OUTPUTS: [&[&str]; 4] = [
+    &[],
+    &["report"],
+    &["report", "--markdown"],
+    &["report", "--json"],
+];
+
+#[test]
+fn outputs_show_no_private_part() {
+    let home = Home::new("outputs", Some(RULES));
+    for args in OUTPUTS {
+        let args = [args, &ALL[..]].concat();
+        let text = home.run(&args);
+        assert_private(&args, &text);
+    }
+
+    // The logs were read and each rule was broken, so the outputs had each
+    // secret word in front of them.
+    let json = home.run(&["report", "--json", "--days", "36500"]);
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["sessions"], 1);
+    assert_eq!(value["skipped"]["damaged_lines"], 1, "{json}");
+    for rule in value["rules"].as_array().unwrap() {
+        assert_eq!(rule["counts"][0]["breaks"], 1, "{json}");
+    }
+}
+
+/// Each way that rules.toml can hold a secret word in a wrong value.
+const WRONG_RULES: [&str; 6] = [
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"protected_files\"\nfiles = [\"/work/ocelotpath/***\"]\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"protected_files\"\nfiles = \"/work/ocelotpath\"\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"commit_message\"\nforbidden = [\"(tapirmessage\"]\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"forbidden_command\"\ncommands = [\"-capybaracommand\"]\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntext = 7\nwombatrule = \"Never wombatrule\"\n",
+    "[[judgment]]\ntext = \"Keep ibexjudgment short.\n",
+];
+
+#[test]
+fn error_messages_show_no_private_part() {
+    let commands: [&[&str]; 7] = [
+        &[],
+        &["report"],
+        &["report", "--markdown"],
+        &["report", "--json"],
+        &["show", "no-npx"],
+        &["rules"],
+        &["init", "--yes"],
+    ];
+    for (n, rules) in WRONG_RULES.iter().enumerate() {
+        let home = Home::new(&format!("wrong-{n}"), Some(rules));
+        for args in commands {
+            let args = [args, &ALL[..]].concat();
+            let text = home.run(&args);
+            assert!(text.contains("rules.toml"), "args {args:?}: {text}");
+            assert_private(&args, &text);
+        }
+    }
+
+    // No rules.toml, a rule that does not exist and logs that are not a
+    // folder or do not exist.
+    let home = Home::new("errors", None);
+    let file = home
+        .path
+        .join("claude/projects/-work-zebrafolder/pangolinsession/subagents/agent-quokkafile.jsonl");
+    let missing = home.path.join("claude/projects/-work-zebrafolder/none");
+    for logs in [None, Some(&file), Some(&missing)] {
+        for args in OUTPUTS
+            .iter()
+            .chain([&["show", "no-npx"][..], &["rules"]].iter())
+        {
+            let mut args = [args, &ALL[..]].concat();
+            if let Some(logs) = logs {
+                args.extend(["--logs", logs.to_str().unwrap()]);
+            }
+            let text = home.run(&args);
+            assert!(!text.is_empty(), "args {args:?}");
+            // The path that the user gave on the command line is theirs.
+            let text = logs.map_or(text.clone(), |logs| {
+                text.replace(logs.to_str().unwrap(), "")
+            });
+            assert_private(&args, &text);
+        }
+    }
+    fs::write(home.path.join("eval/rules.toml"), RULES).unwrap();
+    let args = ["show", "no-tabs", "--days", "36500"];
+    assert_private(&args, &home.run(&args));
+}

@@ -93,6 +93,7 @@ fn breaks_are_listed_newest_first_up_to_the_limit() {
         rule: &rules[0],
         merged: vec![&rules[1]],
         groups,
+        totals: BTreeMap::new(),
         breaks,
         loaded_main: true,
         loaded_subagent: true,

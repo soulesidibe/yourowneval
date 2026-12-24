@@ -120,9 +120,7 @@ impl CommandPattern {
             return Err("A command is empty.".to_string());
         };
         if program.starts_with('-') {
-            return Err(format!(
-                "The command {text} must start with a program name."
-            ));
+            return Err("This command must start with a program name.".to_string());
         }
         if WRAPPERS.contains(&program.as_str()) {
             return Err(format!(
@@ -187,7 +185,7 @@ pub struct FileGlob {
 impl FileGlob {
     fn new(text: &str) -> Result<FileGlob, String> {
         let pattern = glob::Pattern::new(text)
-            .map_err(|error| format!("The glob {text} is not valid: {}.", error.msg))?;
+            .map_err(|error| format!("This glob is not valid: {}.", error.msg))?;
         Ok(FileGlob {
             pattern,
             anchored: text.starts_with('/'),
@@ -316,7 +314,7 @@ struct RawRule {
 pub fn parse(text: &str) -> Result<RulesFile, Error> {
     let invalid = |span: Range<usize>, reason: String| invalid(text, span, reason);
     let raw: RawFile = toml::from_str(text).map_err(|error| {
-        let mut reason = error.message().trim().to_string();
+        let mut reason = without_strings(error.message().trim());
         if let Some(first) = reason.get(..1) {
             reason.replace_range(..1, &first.to_uppercase());
         }
@@ -535,6 +533,15 @@ pub fn append(folder: &Path, entries: &[String]) -> io::Result<()> {
     fs::write(path, text)
 }
 
+/// The message of the TOML reader with each quoted value left out. A value
+/// can be a rule text or a path, and an error message is often shared.
+fn without_strings(message: &str) -> String {
+    match Regex::new(r#"(string )?"(?:[^"\\]|\\.)*""#) {
+        Ok(quoted) => quoted.replace_all(message, "a string").into_owned(),
+        Err(_) => "The file is not valid TOML.".to_string(),
+    }
+}
+
 fn invalid(text: &str, span: Range<usize>, reason: String) -> Error {
     let start = span.start.min(text.len());
     Error::Invalid {
@@ -566,7 +573,7 @@ fn regex(text: &str) -> Result<Regex, String> {
         let message = error.to_string();
         let last = message.lines().last().unwrap_or_default();
         let last = last.strip_prefix("error: ").unwrap_or(last);
-        format!("The regular expression {text} is not valid: {last}.")
+        format!("This regular expression is not valid: {last}.")
     })
 }
 
