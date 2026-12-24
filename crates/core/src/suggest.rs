@@ -902,12 +902,90 @@ fn suggest_rule(scope: &str, text: &Text) -> Option<Suggestion> {
     if let Some(first) = label.chars().next() {
         label.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
     }
+    if label.chars().count() > MAX_LABEL {
+        label = short_label(kind, &patterns, &looks_for);
+    }
     Some(Suggestion {
         kind,
         patterns,
         label,
         looks_for,
     })
+}
+
+/// A longer label is cut on a report and on the picture of the report.
+const MAX_LABEL: usize = 40;
+
+/// A label made from what the check looks for, for a rule sentence that is
+/// too long to be a label.
+fn short_label(kind: &str, patterns: &[String], looks_for: &str) -> String {
+    // The first item names the rule best when the whole list is too long.
+    let list = |verb: &str, items: Vec<String>| {
+        let whole = format!("{verb} {}", or_list(&items));
+        let more = format!("{verb} {} and {} more", items[0], items.len() - 1);
+        [whole, more]
+            .into_iter()
+            .find(|label| label.chars().count() <= MAX_LABEL)
+            .unwrap_or_else(|| format!("{verb} {}", items[0]))
+    };
+    if patterns.is_empty() {
+        return looks_for.to_string();
+    }
+    match kind {
+        FORBIDDEN_COMMAND => return list("Never run", patterns.to_vec()),
+        PROTECTED_FILES => {
+            let paths = patterns
+                .iter()
+                .map(|p| p.strip_suffix("**").unwrap_or(p).to_string())
+                .collect();
+            return list("Never edit", paths);
+        }
+        _ => {}
+    }
+    let place = if kind == COMMIT_MESSAGE {
+        " in commits"
+    } else {
+        ""
+    };
+    let dash = |p: &str| match p {
+        "\u{2014}" => Some("em"),
+        "\u{2013}" => Some("en"),
+        _ => None,
+    };
+    let emoji = |p: &str| p == r"\p{Emoji_Presentation}";
+    let thing = if patterns.iter().all(|p| dash(p).is_some() || emoji(p)) {
+        let dashes: Vec<String> = patterns
+            .iter()
+            .filter_map(|p| dash(p).map(str::to_string))
+            .collect();
+        let mut things = Vec::new();
+        if !dashes.is_empty() {
+            things.push(format!("{} dashes", or_list(&dashes)));
+        }
+        if patterns.iter().any(|p| emoji(p)) {
+            things.push("emojis".to_string());
+        }
+        things.join(" or ")
+    } else if patterns.iter().any(|p| p == r"(?im)^co-authored-by:") {
+        "co-author line".to_string()
+    } else if let Some((_, words)) = looks_for.split_once(" that contain ") {
+        let words = ["a ", "an ", "the "]
+            .iter()
+            .find_map(|article| words.strip_prefix(article))
+            .unwrap_or(words);
+        words.to_string()
+    } else {
+        // "Replies that start with ..." reads well after "No".
+        let mut chars = looks_for.chars();
+        let first = chars.next().map(|c| c.to_lowercase().to_string());
+        return format!("No {}{}", first.unwrap_or_default(), chars.as_str());
+    };
+    let label = format!("No {thing}{place}");
+    if label.chars().count() <= MAX_LABEL {
+        label
+    } else {
+        format!("No {thing}")
+    }
 }
 
 fn trim_end(s: &str) -> &str {

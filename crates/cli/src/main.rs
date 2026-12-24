@@ -1,11 +1,12 @@
 use std::ffi::OsString;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use yourowneval_core::{paths, rules};
 
+mod card;
 mod init;
 mod json;
 mod report;
@@ -55,6 +56,20 @@ enum Command {
         /// Show the saved totals of all weeks, by model.
         #[arg(long, conflicts_with = "format")]
         all: bool,
+        /// Make a picture of the report to share, a PNG of 1600 by 900
+        /// pixels. It shows its words and asks before it writes the file. The
+        /// main agent and the subagents are added together.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["format", "all"])]
+        card: Option<PathBuf>,
+        /// The design of the picture.
+        #[arg(long, value_enum, default_value_t = card::Design::Hooks, requires = "card")]
+        style: card::Design,
+        /// A light background instead of a dark one.
+        #[arg(long, requires = "card")]
+        light: bool,
+        /// Write the picture without asking.
+        #[arg(long, requires = "card")]
+        yes: bool,
     },
     /// Suggest the rules of your rule files that can be checked.
     Init {
@@ -88,6 +103,10 @@ fn main() -> ExitCode {
         json: false,
         with_rule_text: false,
         all: false,
+        card: None,
+        style: card::Design::Hooks,
+        light: false,
+        yes: false,
     };
     let result = match cli.command.unwrap_or(default) {
         Command::Report { all: true, .. } => {
@@ -107,10 +126,20 @@ fn main() -> ExitCode {
             json,
             with_rule_text,
             all: false,
+            card,
+            style: design,
+            light,
+            yes,
         } => {
-            let format = match (markdown, json) {
-                (true, _) => report::Format::Markdown,
-                (_, true) => report::Format::Json,
+            let format = match (markdown, json, card) {
+                (_, _, Some(file)) => report::Format::Card {
+                    file,
+                    design,
+                    light,
+                    yes,
+                },
+                (true, _, _) => report::Format::Markdown,
+                (_, true, _) => report::Format::Json,
                 _ => report::Format::Text,
             };
             paths().and_then(|(home, root)| {
@@ -142,7 +171,11 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(text) => {
-            print!("{text}");
+            let mut out = std::io::stdout().lock();
+            if let Err(error) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+                eprintln!("{}", write_error(error));
+                return ExitCode::FAILURE;
+            }
             ExitCode::SUCCESS
         }
         Err(message) => {
@@ -150,6 +183,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The message for an error of the output. When the program that reads the
+/// output closes it, as `head` does, there is nothing to say: the tool ends
+/// at once with no message.
+pub fn write_error(error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(0);
+    }
+    format!("Cannot write the output: {}.", error.kind())
 }
 
 /// The folder of the tool and the folder of the logs.

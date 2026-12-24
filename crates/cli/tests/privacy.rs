@@ -255,6 +255,60 @@ fn outputs_show_no_private_part() {
     }
 }
 
+/// The card lists every word of its SVG before it writes the PNG: a test
+/// beside the card checks that the SVG draws these words and no other.
+#[test]
+fn card_shows_no_private_part() {
+    let home = Home::new("card", Some(RULES));
+    let file = home.path.join("card.png");
+    let file = file.to_str().unwrap();
+    for style in ["hooks", "lines", "score"] {
+        for light in [&[][..], &["--light"][..]] {
+            card_of_style(&home, file, &[&["--style", style][..], light].concat());
+        }
+    }
+}
+
+fn card_of_style(home: &Home, file: &str, style: &[&str]) {
+    let mut words = String::new();
+    for args in [
+        &["report", "--card", file][..],
+        &["report", "--card", file, "--yes"][..],
+    ] {
+        let args = [args, style, &ALL[..]].concat();
+        let text = home.run(&args);
+        assert_private(&args, &text);
+        words = text;
+    }
+    // Each rule was broken, so the logs were read. A label can be on two
+    // lines.
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    for label in [
+        "Never use npx",
+        "Do not edit the sources",
+        "No animal in commits",
+        "No animal in replies",
+    ] {
+        assert!(words.contains(label), "{words}");
+    }
+
+    // The PNG holds the pixels and nothing else: no text, time or other
+    // metadata chunk.
+    let png = fs::read(file).unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let mut chunks = Vec::new();
+    let mut at = 8;
+    while at < png.len() {
+        let length = u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]) as usize;
+        chunks.push(String::from_utf8_lossy(&png[at + 4..at + 8]).into_owned());
+        at += 12 + length;
+    }
+    assert_eq!(at, png.len());
+    chunks.dedup();
+    assert_eq!(chunks, ["IHDR", "IDAT", "IEND"]);
+    assert_private(&["card.png"], &String::from_utf8_lossy(&png));
+}
+
 /// Every key of the objects in `value`.
 fn keys(value: &serde_json::Value) -> Vec<String> {
     match value {

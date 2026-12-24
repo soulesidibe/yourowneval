@@ -184,3 +184,24 @@ fn one_checkable_sentence_of_an_item_gives_a_suggestion_with_the_whole_item() {
     );
     assert!(plan.judgment.is_empty());
 }
+
+#[test]
+fn a_long_rule_gets_a_short_label_and_keeps_its_whole_text() {
+    let item = "Never add Claude Code co-authorship to git commits.";
+    let plan = plan(&[format!("- {item}\n")], &RulesFile::default(), &[]);
+    assert_eq!(plan.proposals.len(), 1);
+    let proposal = &plan.proposals[0];
+    assert_eq!(proposal.suggestion.label, "No co-author line in commits");
+    assert_eq!(proposal.id, "no-co-author-line-in-commits");
+    assert_eq!(proposal.text.as_deref(), Some(item));
+
+    // A rule that the user already has keeps its label: it is not
+    // suggested again.
+    let existing = parse(&format!(
+        "[[rule]]\nid = \"a\"\nlabel = \"Never add Claude Code co-authorship to git...\"\n\
+         text = \"{item}\"\ntype = \"commit_message\"\nforbidden = [\"(?im)^co-authored-by:\"]\n"
+    ))
+    .unwrap();
+    let again = yourowneval_core::init::plan(&[format!("- {item}\n")], &existing, &[]);
+    assert!(again.proposals.is_empty());
+}

@@ -855,3 +855,156 @@ fn rules_without_a_rules_file_tells_to_run_init() {
     );
     home.assert_empty();
 }
+
+/// The size in the header chunk of a PNG.
+fn png_size(png: &[u8]) -> (u32, u32) {
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let read = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    (read(16), read(20))
+}
+
+#[test]
+fn report_card_shows_its_words_and_asks_before_it_writes() {
+    let home = home_with("card", RULES);
+    let file = home.path.join("card.png");
+    let card = [
+        "report",
+        "--card",
+        file.to_str().unwrap(),
+        "--days",
+        "36500",
+    ];
+    // No answer comes from an empty input, so nothing is written. The rule
+    // on dist has 1 check and no break: too few for the picture.
+    assert_eq!(
+        run_ok(&home, &card),
+        "\
+The picture holds these words:
+  How often did Claude break my rules?
+  Never use npx
+  2
+  in 3 commands
+  common check
+  No em dashes in replies
+  1
+  in 2 replies
+  A common check is not in my rule files.
+  Opus 5.5 and Sonnet 5.6. 36,500 days. One person\u{2019}s logs.
+  yourowneval.com
+The main agent and the subagents are added together.
+Write this picture? Answer y for yes or n for no: 
+Nothing was written.
+"
+    );
+    assert!(!file.exists());
+
+    let text = run_ok(&home, &[&card[..], &["--yes"]].concat());
+    assert!(
+        text.starts_with("The picture holds these words:\n"),
+        "{text}"
+    );
+    assert!(!text.contains("Answer y"), "{text}");
+    assert!(text.ends_with("\nThe picture was written.\n"), "{text}");
+    assert_eq!(png_size(&fs::read(&file).unwrap()), (1600, 900));
+}
+
+#[test]
+fn report_card_needs_a_rule_with_a_check() {
+    let home = home_with("card-none", RULES);
+    let file = home.path.join("card.png");
+    let output = home.run(&["report", "--card", file.to_str().unwrap(), "--days", "1"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "No rule was checked in the last 1 day. Use --days to read a longer period.\n"
+    );
+    assert!(!file.exists());
+}
+
+#[test]
+fn report_card_cannot_be_used_with_another_format() {
+    let home = FakeHome::new("card-args");
+    for args in [
+        &["report", "--card", "card.png", "--json"][..],
+        &["report", "--card", "card.png", "--markdown"][..],
+        &["report", "--card", "card.png", "--all"][..],
+        &["report", "--card", "card.png", "--with-rule-text"][..],
+        &["report", "--yes"][..],
+        &["report", "--style", "lines"][..],
+        &["report", "--light"][..],
+        &["report", "--card", "card.png", "--style", "poster"][..],
+    ] {
+        let output = home.run(args);
+        assert_eq!(output.status.code(), Some(2), "args: {args:?}");
+    }
+    home.assert_empty();
+}
+
+#[test]
+fn report_card_takes_a_style_and_a_light_background() {
+    let home = home_with("card-style", RULES);
+    let file = home.path.join("card.png");
+    for style in ["hooks", "lines", "score"] {
+        let args = [
+            "report",
+            "--card",
+            file.to_str().unwrap(),
+            "--days",
+            "36500",
+            "--style",
+            style,
+            "--light",
+            "--yes",
+        ];
+        let text = run_ok(&home, &args);
+        assert!(text.ends_with("\nThe picture was written.\n"), "{text}");
+        assert_eq!(png_size(&fs::read(&file).unwrap()), (1600, 900));
+        fs::remove_file(&file).unwrap();
+    }
+    let text = run_ok(
+        &home,
+        &[
+            "report",
+            "--card",
+            file.to_str().unwrap(),
+            "--days",
+            "36500",
+            "--style",
+            "score",
+            "--yes",
+        ],
+    );
+    assert!(text.contains("\n  Claude wins 3 to 2\n"), "{text}");
+}
+
+/// When the program that reads the output closes it, as `head -1` does,
+/// each command ends with no message.
+#[test]
+fn each_command_ends_quietly_when_the_output_is_closed() {
+    let home = home_with("closed", RULES);
+    for args in [
+        &[][..],
+        &["report", "--all"],
+        &["report", "--json"],
+        &["rules"],
+        &["show", "no-npx"],
+        &["--help"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        // Closed before the program starts, so its first write fails.
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_yourowneval"))
+            .args(args)
+            .env("HOME", &home.path)
+            .env("USERPROFILE", &home.path)
+            .env("YOUROWNEVAL_HOME", home.path.join("eval"))
+            .env("CLAUDE_CONFIG_DIR", home.path.join("claude"))
+            .current_dir(&home.path)
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(stderr(&output), "", "args: {args:?}");
+        assert_eq!(output.status.code(), Some(0), "args: {args:?}");
+    }
+}

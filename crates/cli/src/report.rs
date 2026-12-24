@@ -3,7 +3,7 @@
 //! path or a part of a log, so it is safe to share.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use yourowneval_core::check::{RuleResult, check, check_merged};
@@ -11,10 +11,10 @@ use yourowneval_core::init::COMMON;
 use yourowneval_core::logs::{self, Event};
 use yourowneval_core::rules::{self, Check};
 
-use crate::{Style, json, number, plural};
+use crate::{Style, card, json, number, plural};
 
 /// Fewer checks than this, with no break, say nothing yet.
-const ENOUGH: usize = 10;
+pub const ENOUGH: usize = 10;
 
 /// Where the columns start, so that the report fits in 80 columns.
 pub const LABEL: usize = 46;
@@ -23,11 +23,18 @@ pub const MAIN: usize = 18;
 const NO_LOG: &str = "No Claude Code log was found.\n\
                       If your logs are in another folder, use --logs <folder>.\n";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Format {
     Text,
     Markdown,
     Json,
+    /// A picture in this file, written without a question when `yes` is set.
+    Card {
+        file: PathBuf,
+        design: card::Design,
+        light: bool,
+        yes: bool,
+    },
 }
 
 pub fn run(
@@ -92,6 +99,27 @@ pub fn run(
                 now,
             };
             return json::render(&results, &input, with_text);
+        }
+        Format::Card { .. } if file.rules.is_empty() => {
+            return Err("No rule in rules.toml can be checked by a script.".to_string());
+        }
+        Format::Card {
+            file: png,
+            design,
+            light,
+            yes,
+        } => {
+            let results = check_merged(&file.rules, &logs.events);
+            let card = card::Card::new(&results, days)?;
+            return card::run(
+                &card,
+                design,
+                light,
+                &png,
+                yes,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            );
         }
         Format::Markdown if file.rules.is_empty() => {
             return Ok(

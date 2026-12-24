@@ -602,6 +602,52 @@ fn the_label_is_the_rule_without_the_reason() {
 }
 
 #[test]
+fn a_label_longer_than_40_characters_is_made_from_what_the_check_looks_for() {
+    for (text, label) in [
+        (
+            "Never use em dashes or en dashes in copy you write.",
+            "No em or en dashes",
+        ),
+        (
+            "Never add Claude Code co-authorship to git commits.",
+            "No co-author line in commits",
+        ),
+        (
+            "Never use `npm install` or `npm ci`, `npm audit fix` or `npm update`",
+            "Never run npm install and 3 more",
+        ),
+        (
+            "Never edit `CHANGELOG.md`, `RELEASES.md` or `docs/generated/` in this repo",
+            "Never edit CHANGELOG.md and 2 more",
+        ),
+        (
+            "Never edit `CHANGELOG.md` or `dist/` in this repository",
+            "Never edit CHANGELOG.md or dist/",
+        ),
+        (
+            "Never use emojis or em dashes in commit messages or commit titles",
+            "No em dashes or emojis in commits",
+        ),
+    ] {
+        let Verdict::Check(s) = classify(text) else {
+            panic!("{text:?} is not a check");
+        };
+        assert!(s.label.chars().count() <= 40, "{text:?}: {:?}", s.label);
+        assert_eq!(s.label, label, "{text:?}");
+    }
+}
+
+#[test]
+fn a_label_of_40_characters_or_fewer_stays() {
+    let text = "Never use em dashes or en dashes in copy";
+    assert_eq!(text.chars().count(), 40);
+    let Verdict::Check(s) = classify(text) else {
+        panic!("not a check");
+    };
+    assert_eq!(s.label, text);
+}
+
+#[test]
 fn every_suggestion_is_a_valid_rule() {
     for (text, _) in TABLE.iter().chain(LONG_ITEMS) {
         if let Verdict::Check(s) = classify(text) {

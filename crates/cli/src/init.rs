@@ -69,7 +69,7 @@ pub fn run(yes: bool, logs: Option<PathBuf>) -> Result<(), String> {
         &mut io::stdin().lock(),
         &mut out,
     )
-    .map_err(|error| format!("Cannot write the output: {}.", error.kind()))?;
+    .map_err(crate::write_error)?;
     let Some(entries) = entries else {
         return Ok(());
     };

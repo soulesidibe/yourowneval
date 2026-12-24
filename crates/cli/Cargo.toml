@@ -9,8 +9,13 @@ license.workspace = true
 [dependencies]
 # Reads the command line arguments and writes the help and version text.
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# Turns the SVG of the report card into a PNG, with the fonts of the binary only.
+resvg = { version = "0.50.0", default-features = false, features = ["text"] }
 # Writes the report as JSON for other tools.
 serde = { version = "1.0.230", default-features = false, features = ["derive"] }
 serde_json = "1.0.157"
+# Measures the words of the card, so that a long label is cut before the edge
+# of its block. resvg already uses this version.
+skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 # The logic of the tool.
 yourowneval_core = { version = "0.1.0", path = "../core" }
