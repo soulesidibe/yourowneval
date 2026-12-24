@@ -1,0 +1,51 @@
+name: install
+
+# Installs a published release on each system, with the commands that a person
+# uses. Start it by hand after a release.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to install, like 0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  shell:
+    name: shell script (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - name: Install
+        run: curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/yourowneval-installer.sh" | sh
+      - name: Run it in a new shell
+        shell: bash -l {0}
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          test "$(yourowneval --version)" = "yourowneval $VERSION"
+          yourowneval --help
+
+  powershell:
+    name: PowerShell script (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install
+        shell: powershell
+        run: irm "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:VERSION/yourowneval-installer.ps1" | iex
+      - name: Run it
+        shell: powershell
+        run: |
+          $env:Path = "$HOME\.local\bin;$env:Path"
+          $found = yourowneval --version
+          if ($found -ne "yourowneval $env:VERSION") { throw "Found: $found" }
+          yourowneval --help
