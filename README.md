@@ -1,8 +1,227 @@
 # yourowneval
 
-A command line tool that reads your own Claude Code logs and shows which rules of your `CLAUDE.md` were followed and which were broken.
+Does Claude follow your rules?
 
-It is in development and has no release yet.
+yourowneval reads your Claude Code logs on your computer and shows which
+rules of your `CLAUDE.md` Claude followed and which it broke.
+
+![A picture of a report: four rules, each with its count of breaks](docs/cards/hooks.png)
+
+## Try it
+
+Build it from the source with Rust 1.87 or newer. In the folder of the
+source:
+
+```sh
+cargo build --release --locked
+```
+
+The program is `target/release/yourowneval`. Copy it to a folder in your
+`PATH`.
+
+<!-- install -->
+
+Find the rules that can be checked, then see the report:
+
+```sh
+yourowneval init
+yourowneval
+```
+
+Here is a report, with invented numbers:
+
+```console
+$ yourowneval
+Last 30 days, 40 sessions
+
+BROKEN                                        main agent        subagents
+  No em dashes in replies (common check)      14 of 40          0 of 10
+    claude-opus-5-5                           14 of 40          no check
+    claude-sonnet-5-6                         no check          0 of 10
+  No console.log in TypeScript code           5 of 40           no check
+    A Claude Code hook can block this.
+  Never use npx                               8 of 140          5 of 20
+    claude-opus-5-5                           8 of 140          no check
+    claude-sonnet-5-6                         no check          5 of 20
+    A Claude Code hook can block this.
+  Do not edit files in dist                   4 of 80           no check
+    A Claude Code hook can block this.
+FOLLOWED
+  No co-author line in commits (common check) 0 of 20           no check
+
+2 of 50 means 2 breaks in 50 checks.
+A common check is not in your rule files. Claude was never told it.
+1 rule needs human judgment: yourowneval rules
+See each break: yourowneval show no-em-dash
+```
+
+A rule counts only in the sessions where Claude had it loaded. The main
+agent and the subagents are counted apart, because a subagent gets its own
+rules.
+
+## What it checks
+
+A script can check five types of rules:
+
+- `forbidden_command`: a command that Claude must not run, like "Never use
+  npx."
+- `protected_files`: files that Claude must not edit, like "Do not edit files
+  in `dist/`."
+- `commit_message`: a text that must not be in a commit message, like "No
+  co-author line in commits."
+- `reply_text`: a text that must not be in a reply, like "No em dashes in
+  replies."
+- `code_text`: code that must not be in an edit of some files, like "No
+  console.log in TypeScript code."
+
+[docs/rules.md](docs/rules.md) shows each type with an example of
+`rules.toml`.
+
+## What it cannot check
+
+Many rules need human judgment, like "Keep functions short." A script cannot
+check them, so yourowneval does not try. It keeps them in a list:
+
+```console
+$ yourowneval rules
+Rules to check (5):
+  never-use-npx  Never use npx  (forbidden_command)
+  do-not-edit-dist  Do not edit files in dist  (protected_files)
+  no-console-log  No console.log in TypeScript code  (code_text)
+  no-em-dash  No em dashes in replies  (reply_text)
+  no-co-author  No co-author line in commits  (commit_message)
+
+Rules that need human judgment (1):
+  Keep functions short.
+```
+
+`yourowneval init` suggests a rule only for a part of a file: a list item or
+a sentence in a form that it knows, about a clear command, path or text. It
+skips code blocks, headings and tables, and each rule with a condition, like
+"unless I ask". It uses simple patterns and no AI model, so a suggestion can
+be wrong. It shows what each check looks for and how often it was broken in
+the last 30 days. You accept each one, or edit its label, or refuse it. It
+never changes your rule files. It saves your choices in `rules.toml`, and you
+can change that file by hand.
+
+## See each break
+
+`yourowneval show` lists the breaks of one rule, newest first, with the text
+around each one:
+
+```text
+$ yourowneval show never-use-npx --limit 2
+Never use npx
+Id: never-use-npx
+Last 30 days: 13 breaks in 160 checks. Newest first.
+
+2026-12-06 00:38:04 UTC  claude-opus-5-5  main agent
+  npx vitest run
+
+2026-12-05 21:58:04 UTC  claude-sonnet-5-6  subagent
+  npx tsc
+
+Showing 2 of 13 breaks. Use --limit 13 to see all.
+```
+
+This output holds your commands and messages. The other outputs do not.
+
+## Share the report
+
+`yourowneval report --markdown` prints a Markdown table, and
+`yourowneval report --json` prints one JSON object for other tools (see
+[docs/json.md](docs/json.md)). They hold counts, labels and model names. They
+hold the text of your rules only with `--with-rule-text`.
+
+`yourowneval report --card card.png` makes a picture of 1600 by 900 pixels.
+It shows the words of the picture and asks before it writes the file. There
+are three designs, each dark or light:
+
+| Design | Dark | Light |
+| --- | --- | --- |
+| All the rules, as plates on hooks | ![Hooks, dark](docs/cards/hooks.png) | ![Hooks, light](docs/cards/hooks-light.png) |
+| The most broken rule, written again and again | ![Lines, dark](docs/cards/lines.png) | ![Lines, light](docs/cards/lines-light.png) |
+| "Claude vs my rules" and the score | ![Score, dark](docs/cards/score.png) | ![Score, light](docs/cards/score-light.png) |
+
+```sh
+yourowneval report --card card.png
+yourowneval report --card card.png --light
+yourowneval report --card card.png --style lines
+yourowneval report --card card.png --style lines --light
+yourowneval report --card card.png --style score
+yourowneval report --card card.png --style score --light
+```
+
+## Privacy
+
+yourowneval sends nothing. It has no network code and uses no AI model.
+
+It reads:
+
+- the Claude Code logs in `~/.claude/projects`, or in the `projects` folder
+  of `CLAUDE_CONFIG_DIR` when it is set, or in the folder of `--logs`;
+- your user rule file, `~/.claude/CLAUDE.md`. The rule files of your projects
+  are read from the logs, where Claude Code wrote them;
+- its own files.
+
+It saves its files in `~/.yourowneval`, or in the folder of
+`YOUROWNEVAL_HOME` when it is set:
+
+- `rules.toml`: the rules that you accepted;
+- `totals.json`: the counts of each week, so that they stay when Claude Code
+  deletes its logs. It holds no text, no path and no project name. See
+  [docs/totals.md](docs/totals.md);
+- `rule-options.json`: a copy of what each rule looks for, to see when you
+  change a rule.
+
+It writes a picture only where you ask, and it never changes the logs or your
+rule files. With `--logs`, it saves no totals.
+
+To check that it has no network code, read the list of its crates, and
+search the code:
+
+```sh
+cargo tree --locked
+grep -rn "std::net" crates/*/src
+```
+
+A test fails when a known crate for network access is in `Cargo.lock`, or
+when the code uses the network types of Rust:
+
+```sh
+cargo test --locked --test network
+```
+
+## Limits
+
+- It reads the logs of Claude Code only.
+- A shell command that changes a file, like `sed -i` or `echo > file`, is not
+  counted as an edit.
+- It shows counts for each model, but each model did other work, with other
+  rules. It does not say that one model is better.
+- It counts what Claude tried, also when a hook or you refused it.
+
+## Remove it
+
+Delete the program, then the folder of the tool:
+
+```sh
+rm -r ~/.yourowneval
+```
+
+If you set `YOUROWNEVAL_HOME`, delete that folder instead. The tool keeps
+nothing in any other place, except the pictures that you made.
+
+## Build from the source
+
+You need Rust 1.87 or newer. In the folder of the source:
+
+```sh
+cargo build --release --locked
+cargo test --workspace --locked
+```
+
+The program is `target/release/yourowneval`.
 
 ## License
 
