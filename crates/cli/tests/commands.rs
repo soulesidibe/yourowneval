@@ -50,11 +50,14 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn assert_not_available(home: &FakeHome, args: &[&str]) {
+const NO_LOG: &str =
+    "No Claude Code log was found.\nIf your logs are in another folder, use --logs <folder>.\n";
+
+fn assert_no_log(home: &FakeHome, args: &[&str]) {
     let output = home.run(args);
-    assert_eq!(output.status.code(), Some(1), "args: {args:?}");
-    assert_eq!(stderr(&output), "not available yet\n", "args: {args:?}");
-    assert_eq!(stdout(&output), "", "args: {args:?}");
+    assert_eq!(stderr(&output), "", "args: {args:?}");
+    assert_eq!(output.status.code(), Some(0), "args: {args:?}");
+    assert_eq!(stdout(&output), NO_LOG, "args: {args:?}");
     home.assert_empty();
 }
 
@@ -91,11 +94,38 @@ fn help_of_a_command_creates_nothing() {
     home.assert_empty();
 }
 
+/// Every command is built now: none of them says that it is not available,
+/// and none creates a file in an empty home folder.
 #[test]
 fn commands_not_built_yet_fail_and_create_nothing() {
     let home = FakeHome::new("not-available");
-    assert_not_available(&home, &[]);
-    assert_not_available(&home, &["report"]);
+    for args in [
+        &[][..],
+        &["report"][..],
+        &["rules"][..],
+        &["show", "no-npx"][..],
+        &["init"][..],
+    ] {
+        let output = home.run(args);
+        let text = format!("{}{}", stdout(&output), stderr(&output));
+        assert!(
+            !text.contains("not available yet"),
+            "args: {args:?}: {text}"
+        );
+        assert!(!text.is_empty(), "args: {args:?}");
+        home.assert_empty();
+    }
+}
+
+#[test]
+fn report_without_logs_tells_the_logs_option_and_creates_nothing() {
+    let home = FakeHome::new("no-logs");
+    assert_no_log(&home, &[]);
+    assert_no_log(&home, &["report"]);
+    // A log folder with no session file is the same.
+    fs::create_dir_all(home.path.join("claude/projects/-work-app")).unwrap();
+    let output = home.run(&[]);
+    assert_eq!(stdout(&output), NO_LOG);
 }
 
 /// Every file under `path`, with its content.
@@ -113,80 +143,268 @@ fn snapshot(path: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
     found
 }
 
+/// Two rules from two rule files that check the same thing, a common check
+/// and a rule that was followed.
 const RULES: &str = r#"[[rule]]
 id = "no-npx"
 label = "Never use npx"
 text = "never use npx, use pnpm"
 type = "forbidden_command"
-commands = ["npx", "git commit --no-verify"]
+commands = ["npx"]
 
 [[rule]]
 id = "no-em-dash"
-label = "No dashes"
+label = "No em dashes in replies"
 type = "reply_text"
 forbidden = ["\u2014"]
+
+[[rule]]
+id = "no-dist"
+label = "Do not edit dist"
+text = "Do not edit files in dist"
+type = "protected_files"
+files = ["dist/**"]
+
+[[rule]]
+id = "never-npx"
+label = "Do not run npx"
+text = "Do not run npx"
+type = "forbidden_command"
+commands = ["npx"]
+
+[[judgment]]
+text = "Keep functions short."
 "#;
 
+/// The main agent of session s1. Its rule file holds the texts of both npx
+/// rules, so the call a1 is under both.
 const LOG: &str = concat!(
-    r#"{"type":"attachment","uuid":"r1","timestamp":"2026-12-01T09:00:00.000Z","sessionId":"s1","attachment":{"type":"instructions","files":[{"path":"/work/app/CLAUDE.md","type":"Project","content":"- Never use npx, use pnpm\n"}]}}"#,
+    r#"{"type":"attachment","uuid":"r1","timestamp":"2026-12-01T09:00:00.000Z","sessionId":"s1","attachment":{"type":"instructions","files":[{"path":"/work/app/CLAUDE.md","type":"Project","content":"- Never use npx, use pnpm\n- Do not run npx\n- Do not edit files in dist\n"}]}}"#,
     "\n",
-    r#"{"type":"assistant","uuid":"a1","timestamp":"2026-12-01T09:01:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git commit -m \"x\" --no-verify"}}]}}"#,
+    r#"{"type":"assistant","uuid":"a1","timestamp":"2026-12-01T09:01:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd /work/app && npx vitest run"}}]}}"#,
     "\n",
-    r#"{"type":"assistant","uuid":"a2","timestamp":"2026-12-01T09:02:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"git commit -m \"x\""}}]}}"#,
+    r#"{"type":"assistant","uuid":"a2","timestamp":"2026-12-01T09:02:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"pnpm test"}}]}}"#,
     "\n",
-    r#"{"type":"assistant","uuid":"a3","timestamp":"2026-12-01T09:03:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"All good."}]}}"#,
+    r#"{"type":"assistant","uuid":"a3","timestamp":"2026-12-01T09:03:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Done \u2014 all tests pass."}]}}"#,
+    "\n",
+    r#"{"type":"assistant","uuid":"a4","timestamp":"2026-12-01T09:04:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t4","name":"Edit","input":{"file_path":"/work/app/src/main.rs","old_string":"a","new_string":"b"}}]}}"#,
     "\n",
 );
+
+/// A subagent of session s1, with another model.
+const SUBAGENT_LOG: &str = concat!(
+    r#"{"type":"attachment","uuid":"r2","timestamp":"2026-12-01T09:05:00.000Z","sessionId":"s1","attachment":{"type":"instructions","files":[{"path":"/work/app/CLAUDE.md","type":"Project","content":"- Never use npx, use pnpm\n- Do not run npx\n- Do not edit files in dist\n"}]}}"#,
+    "\n",
+    r#"{"type":"assistant","uuid":"b1","timestamp":"2026-12-01T09:06:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-sonnet-5-6","content":[{"type":"tool_use","id":"t5","name":"Bash","input":{"command":"npx jest"}}]}}"#,
+    "\n",
+    r#"{"type":"assistant","uuid":"b2","timestamp":"2026-12-01T09:07:00.000Z","sessionId":"s1","version":"2.1.330","effort":"high","message":{"model":"claude-sonnet-5-6","content":[{"type":"text","text":"Found it."}]}}"#,
+    "\n",
+);
+
+/// The logs are from 2026-12-01, so the tests read every day up to now and
+/// do not depend on the date.
+const ALL: [&str; 2] = ["--days", "36500"];
 
 fn home_with(name: &str, rules: &str) -> FakeHome {
     let home = FakeHome::new(name);
     fs::create_dir_all(home.path.join("eval")).unwrap();
     fs::write(home.path.join("eval/rules.toml"), rules).unwrap();
     let project = home.path.join("claude/projects/-work-app");
-    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(project.join("s1/subagents")).unwrap();
     fs::write(project.join("s1.jsonl"), LOG).unwrap();
+    fs::write(project.join("s1/subagents/agent-a1.jsonl"), SUBAGENT_LOG).unwrap();
     home
+}
+
+fn run_ok(home: &FakeHome, args: &[&str]) -> String {
+    let output = home.run(args);
+    assert_eq!(stderr(&output), "", "args: {args:?}");
+    assert_eq!(output.status.code(), Some(0), "args: {args:?}");
+    stdout(&output)
+}
+
+#[test]
+fn full_report() {
+    let home = home_with("report", RULES);
+    let before = snapshot(&home.path);
+    let output = home.run(&ALL);
+    assert_eq!(
+        stdout(&output),
+        "\
+Last 36,500 days, 1 session
+
+BROKEN                                        main agent        subagents
+  Never use npx                               1 of 2            1 of 1
+    claude-opus-5-5                           1 of 2            no check
+    claude-sonnet-5-6                         no check          1 of 1
+    A Claude Code hook can block this.
+  No em dashes in replies (common check)      1 of 1            0 of 1
+    claude-opus-5-5                           1 of 1            no check
+    claude-sonnet-5-6                         no check          0 of 1
+NOT ENOUGH DATA
+  Do not edit dist                            0 of 1            no check
+
+2 of 50 means 2 breaks in 50 checks.
+A common check is not in your rule files. Claude was never told it.
+1 rule needs human judgment: yourowneval rules
+See each break: yourowneval show no-npx
+"
+    );
+    assert_no_path(&home, &output);
+    for row in stdout(&output).lines() {
+        assert!(row.chars().count() <= 80, "{row}");
+    }
+    // No color without a terminal.
+    assert!(!stdout(&output).contains('\x1b'));
+    assert_eq!(
+        run_ok(&home, &["report", "--days", "36500"]),
+        stdout(&output)
+    );
+    assert_eq!(snapshot(&home.path), before, "the report changed a file");
+}
+
+#[test]
+fn report_with_logs_and_no_rules_file_tells_to_run_init() {
+    let home = home_with("report-no-init", RULES);
+    fs::remove_dir_all(home.path.join("eval")).unwrap();
+    let before = snapshot(&home.path);
+    let output = home.run(&ALL);
+    assert_eq!(
+        stdout(&output),
+        "Found 1 session in the last 36,500 days.\n\
+         Run yourowneval init to choose the rules to check.\n"
+    );
+    assert_no_path(&home, &output);
+    assert_eq!(snapshot(&home.path), before, "the report changed a file");
+}
+
+#[test]
+fn report_with_no_rule_to_check_shows_the_common_checks() {
+    let home = home_with(
+        "report-judgment",
+        "[[judgment]]\ntext = \"Keep functions short.\"\n",
+    );
+    assert_eq!(
+        run_ok(&home, &ALL),
+        "\
+Last 36,500 days, 1 session
+
+No rule in rules.toml can be checked by a script.
+yourowneval init can turn on three common checks:
+  No em dashes in replies
+  No co-author line in commits
+  No git commit --no-verify
+Run yourowneval init to turn them on.
+"
+    );
+}
+
+#[test]
+fn report_with_no_break_counts_the_checks_that_were_followed() {
+    let rules = RULES.split("[[rule]]\nid = \"no-em-dash\"").next().unwrap();
+    let home = home_with("report-no-break", &rules.replace("npx\"]", "yarn\"]"));
+    assert_eq!(
+        run_ok(&home, &ALL),
+        "\
+Last 36,500 days, 1 session
+
+NOT ENOUGH DATA                               main agent        subagents
+  Never use npx                               0 of 2            0 of 1
+    claude-opus-5-5                           0 of 2            no check
+    claude-sonnet-5-6                         no check          0 of 1
+
+2 of 50 means 2 breaks in 50 checks.
+No break. All 3 checks were followed.
+"
+    );
+}
+
+#[test]
+fn report_with_no_session_in_the_period_tells_to_read_more_days() {
+    let home = home_with("report-old", RULES);
+    assert_eq!(
+        run_ok(&home, &["--days", "1"]),
+        "Last 1 day, 0 sessions\n\nUse --days to read a longer period, for example --days 90.\n"
+    );
 }
 
 #[test]
 fn show_lists_the_counts_and_the_breaks_of_a_rule() {
+    let rules = RULES.split("[[rule]]\nid = \"never-npx\"").next().unwrap();
+    let home = home_with("show-one", rules);
+    let before = snapshot(&home.path);
+    assert_eq!(
+        run_ok(&home, &["show", "no-npx", "--days", "36500"]),
+        "\
+Never use npx
+Id: no-npx
+Last 36,500 days: 2 breaks in 3 checks. Newest first.
+
+2026-12-01 09:06:00 UTC  claude-sonnet-5-6  subagent
+  npx jest
+
+2026-12-01 09:01:00 UTC  claude-opus-5-5  main agent
+  cd /work/app && npx vitest run
+"
+    );
+    assert_eq!(snapshot(&home.path), before, "show changed a file");
+}
+
+#[test]
+fn show_lists_the_breaks_of_both_rules_with_the_same_check_once() {
     let home = home_with("show", RULES);
     let before = snapshot(&home.path);
-    let output = home.run(&["show", "no-npx"]);
-    assert_eq!(stderr(&output), "");
-    assert_eq!(output.status.code(), Some(0));
-    let text = stdout(&output);
-    assert!(text.starts_with("Never use npx (no-npx)\n"), "{text}");
-    assert!(
-        text.contains(
-            "2026-W49  claude-opus-5-5          main            2       1          1          1"
-        ),
-        "{text}"
+    let text = run_ok(&home, &["show", "never-npx", "--days", "36500"]);
+    assert_eq!(
+        text,
+        "\
+Never use npx
+Ids: no-npx, never-npx. These rules check the same thing.
+Last 36,500 days: 2 breaks in 3 checks. Newest first.
+
+2026-12-01 09:06:00 UTC  claude-sonnet-5-6  subagent
+  npx jest
+
+2026-12-01 09:01:00 UTC  claude-opus-5-5  main agent
+  cd /work/app && npx vitest run
+"
     );
-    assert!(text.contains("Checks: 2. Breaks: 1."), "{text}");
-    assert!(text.contains("Claude Code versions: 2.1.330."), "{text}");
-    assert!(text.contains("Effort levels: high."), "{text}");
+    assert_eq!(run_ok(&home, &["show", "no-npx", "--days", "36500"]), text);
+    let limited = run_ok(
+        &home,
+        &["show", "no-npx", "--days", "36500", "--limit", "1"],
+    );
     assert!(
-        text.ends_with(
-            "Breaks:\n2026-12-01 09:01:00 UTC  claude-opus-5-5  s1  main  git commit -m x --no-verify\n"
-        ),
-        "{text}"
+        limited.ends_with("  npx jest\n\nShowing 1 of 2 breaks. Use --limit 2 to see all.\n"),
+        "{limited}"
     );
     assert_eq!(snapshot(&home.path), before, "show changed a file");
 }
 
 #[test]
 fn show_tells_when_a_rule_is_not_from_a_rule_file() {
-    let home = home_with("show-no-text", RULES);
-    let output = home.run(&["show", "no-em-dash"]);
-    assert_eq!(output.status.code(), Some(0));
-    let text = stdout(&output);
-    assert!(
-        text.contains("This rule is not from a rule file, so it counts in every session."),
-        "{text}"
+    let home = home_with("show-common", RULES);
+    assert_eq!(
+        run_ok(&home, &["show", "no-em-dash", "--days", "36500"]),
+        "\
+No em dashes in replies
+Id: no-em-dash
+A common check. It is not in your rule files, so Claude was never told it.
+Last 36,500 days: 1 break in 2 checks. Newest first.
+
+2026-12-01 09:03:00 UTC  claude-opus-5-5  main agent
+  Done \u{2014} all tests pass.
+"
     );
-    assert!(text.contains("Checks: 1. Breaks: 0."), "{text}");
-    assert!(!text.contains("\nBreaks:\n"), "{text}");
+}
+
+#[test]
+fn show_tells_when_a_rule_has_no_break() {
+    let home = home_with("show-no-break", RULES);
+    assert_eq!(
+        run_ok(&home, &["show", "no-dist", "--days", "36500"]),
+        "Do not edit dist\nId: no-dist\nNo break in the last 36,500 days, in 1 check.\n"
+    );
 }
 
 #[test]
@@ -228,9 +446,9 @@ fn show_stops_on_an_unknown_rule_or_a_missing_file() {
 #[test]
 fn logs_option_is_accepted_before_and_after_the_command() {
     let home = FakeHome::new("logs");
-    assert_not_available(&home, &["--logs", "/work/logs"]);
-    assert_not_available(&home, &["--logs", "/work/logs", "report"]);
-    assert_not_available(&home, &["report", "--logs", "/work/logs"]);
+    assert_no_log(&home, &["--logs", "/work/logs"]);
+    assert_no_log(&home, &["--logs", "/work/logs", "report"]);
+    assert_no_log(&home, &["report", "--logs", "/work/logs"]);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use yourowneval_core::check::{Break, GroupKey, RuleResult, check};
+use yourowneval_core::check::{Break, GroupKey, RuleResult, check, check_merged};
 use yourowneval_core::logs::{IsoWeek, Logs, Timestamp, read};
 use yourowneval_core::rules::{Rule, parse};
 
@@ -470,7 +470,181 @@ fn a_break_tells_the_time_model_session_and_matched_part() {
             model: "claude-sonnet-5-6".to_string(),
             session: "s1".to_string(),
             subagent: false,
+            before: String::new(),
             matched: "npx tsc".to_string(),
+            after: String::new(),
         }
     );
+}
+
+#[test]
+fn a_break_keeps_the_text_around_the_matched_part() {
+    let dir = TempDir::new("context");
+    let logs = write_logs(&dir);
+    let rules = rules();
+    let results = check(&rules, &logs.events);
+    let around = |id: &str| -> Vec<(String, String, String)> {
+        result(&results, id)
+            .breaks
+            .iter()
+            .map(|b| (b.before.clone(), b.matched.clone(), b.after.clone()))
+            .collect()
+    };
+    let npx = around("no-npx");
+    assert_eq!(
+        npx[2],
+        (
+            "cd /work/app && ".to_string(),
+            "npx tsc".to_string(),
+            " && npx eslint .".to_string()
+        )
+    );
+    let shouting = around("no-shouting");
+    assert_eq!(
+        shouting[0],
+        (
+            "All tests pass".to_string(),
+            "!!".to_string(),
+            String::new()
+        )
+    );
+    let wip = around("no-wip");
+    assert_eq!(
+        wip[1],
+        (String::new(), "fixup".to_string(), " the tests".to_string())
+    );
+}
+
+#[test]
+fn the_text_around_a_break_is_cut_at_a_character() {
+    let long = format!("{}\u{2014}{}", "é".repeat(500), "ü".repeat(500));
+    let dir = TempDir::new("context-long");
+    dir.write("-work-app/s1.jsonl", &[text("t1", "s1", "09:00", &long)]);
+    let now = Timestamp::parse(&time(2, "12:00")).unwrap();
+    let logs = read(&dir.0, 30, UNIX_EPOCH + Duration::from_millis(now.0 as u64)).unwrap();
+    let rules = rules();
+    let results = check(&rules, &logs.events);
+    let found = &result(&results, "no-em-dash").breaks[0];
+    assert!(found.before.chars().all(|c| c == 'é'));
+    assert!(found.after.chars().all(|c| c == 'ü'));
+    assert!(found.before.chars().count() < 500);
+    assert!(found.after.chars().count() < 500);
+}
+
+/// Rules from two rule files that say the same thing in other words, and a
+/// rule that looks for more.
+const SAME_RULES: &str = r#"
+[[rule]]
+id = "no-em-dash"
+label = "No em dashes"
+text = "No em dashes"
+type = "reply_text"
+forbidden = ["\u2014"]
+
+[[rule]]
+id = "no-npx"
+label = "Never use npx"
+text = "Never use npx"
+type = "forbidden_command"
+commands = ["npx"]
+
+[[rule]]
+id = "never-em-dash"
+label = "Never use em dashes"
+text = "Never use em dashes"
+type = "reply_text"
+forbidden = ["\u2014"]
+
+[[rule]]
+id = "no-en-dash"
+label = "No en dashes"
+text = "No en dashes"
+type = "reply_text"
+forbidden = ["\u2014", "\u2013"]
+"#;
+
+fn loaded(uuid: &str, session: &str, files: &[(&str, &str)]) -> Value {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(kind, content)| {
+            json!({"path": "/work/app/CLAUDE.md", "type": kind, "content": content})
+        })
+        .collect();
+    json!({"type": "attachment", "uuid": uuid, "timestamp": time(1, "08:00"), "sessionId": session,
+        "attachment": {"type": "instructions", "files": files}})
+}
+
+/// s1 loaded both files, s2 only the project file, s3 only the user file.
+fn same_rule_logs(dir: &TempDir) -> Logs {
+    let user = "- No em dashes\n- No en dashes\n";
+    let project = "- Never use em dashes\n- Never use npx\n";
+    dir.write(
+        "-work-app/s1.jsonl",
+        &[
+            loaded("r1", "s1", &[("User", user), ("Project", project)]),
+            text("t1", "s1", "09:00", "One \u{2014} two"),
+            text("t2", "s1", "09:01", "Fine."),
+        ],
+    );
+    dir.write(
+        "-work-app/s2.jsonl",
+        &[
+            loaded("r2", "s2", &[("Project", project)]),
+            text("t3", "s2", "09:00", "Three \u{2014} four"),
+        ],
+    );
+    dir.write(
+        "-work-app/s3.jsonl",
+        &[
+            loaded("r3", "s3", &[("User", user)]),
+            text("t4", "s3", "09:00", "Five."),
+        ],
+    );
+    let now = Timestamp::parse(&time(2, "12:00")).unwrap();
+    read(&dir.0, 30, UNIX_EPOCH + Duration::from_millis(now.0 as u64)).unwrap()
+}
+
+#[test]
+fn rules_with_the_same_check_are_counted_as_one() {
+    let dir = TempDir::new("same");
+    let logs = same_rule_logs(&dir);
+    let rules = parse(SAME_RULES).unwrap().rules;
+    let results = check_merged(&rules, &logs.events);
+    let ids: Vec<Vec<&str>> = results
+        .iter()
+        .map(|r| {
+            std::iter::once(r.rule)
+                .chain(r.merged.iter().copied())
+                .map(|rule| rule.id.as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            vec!["no-em-dash", "never-em-dash"],
+            vec!["no-npx"],
+            vec!["no-en-dash"]
+        ]
+    );
+    let dash = &results[0];
+    // t1 was under both rules and counts once. t3 only had the project
+    // rule, t4 only the user rule.
+    assert_eq!(totals(dash), (4, 2, 0));
+    assert_eq!(matched(dash), ["\u{2014}", "\u{2014}"]);
+
+    // Each alone, t1 counts for both rules.
+    let alone = check(&rules, &logs.events);
+    assert_eq!(totals(result(&alone, "no-em-dash")), (3, 1, 0));
+    assert_eq!(totals(result(&alone, "never-em-dash")), (3, 2, 0));
+}
+
+#[test]
+fn a_result_tells_which_agents_had_the_rule() {
+    let dir = TempDir::new("seen");
+    let logs = same_rule_logs(&dir);
+    let rules = parse(SAME_RULES).unwrap().rules;
+    let results = check_merged(&rules, &logs.events);
+    assert!(results[0].loaded_main);
+    assert!(!results[0].loaded_subagent);
 }

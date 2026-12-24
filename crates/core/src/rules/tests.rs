@@ -382,3 +382,40 @@ fn append_keeps_the_text_of_the_user_and_creates_the_folder() {
     assert_eq!(fs::read_to_string(folder.join("rules.toml")).unwrap(), text);
     let _ = fs::remove_dir_all(folder.parent().unwrap());
 }
+
+#[test]
+fn two_rules_have_the_same_check_with_the_same_type_and_patterns() {
+    let file = parse(
+        r#"
+[[rule]]
+id = "a"
+label = "A"
+type = "forbidden_command"
+commands = ["npx", "git  commit --no-verify"]
+
+[[rule]]
+id = "b"
+label = "B"
+type = "forbidden_command"
+commands = ["git commit --no-verify", "npx", "npx"]
+
+[[rule]]
+id = "c"
+label = "C"
+type = "forbidden_command"
+commands = ["npx"]
+
+[[rule]]
+id = "d"
+label = "D"
+type = "reply_text"
+forbidden = ["npx"]
+"#,
+    )
+    .unwrap();
+    let check = |id: &str| &file.rules.iter().find(|r| r.id == id).unwrap().check;
+    assert!(check("a").same_as(check("b")));
+    assert!(!check("a").same_as(check("c")));
+    assert!(!check("c").same_as(check("d")));
+    assert_eq!(check("d").kind(), "reply_text");
+}

@@ -64,10 +64,44 @@ pub enum Check {
     ReplyText(Vec<Regex>),
 }
 
+impl Check {
+    /// The type, as written in `rules.toml`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Check::ForbiddenCommand(_) => "forbidden_command",
+            Check::ProtectedFiles(_) => "protected_files",
+            Check::CommitMessage(_) => "commit_message",
+            Check::ReplyText(_) => "reply_text",
+        }
+    }
+
+    /// Whether both look for the same thing: the same type and the same
+    /// patterns, in any order.
+    pub fn same_as(&self, other: &Check) -> bool {
+        self.kind() == other.kind() && self.patterns() == other.patterns()
+    }
+
+    /// The patterns, sorted, without repeats.
+    fn patterns(&self) -> Vec<&str> {
+        let mut patterns: Vec<&str> = match self {
+            Check::ForbiddenCommand(list) => list.iter().map(|p| p.text.as_str()).collect(),
+            Check::ProtectedFiles(list) => list.iter().map(|g| g.pattern.as_str()).collect(),
+            Check::CommitMessage(list) | Check::ReplyText(list) => {
+                list.iter().map(Regex::as_str).collect()
+            }
+        };
+        patterns.sort_unstable();
+        patterns.dedup();
+        patterns
+    }
+}
+
 /// A command such as `git commit --no-verify`, with its words separated by
 /// spaces.
 #[derive(Debug)]
 pub struct CommandPattern {
+    /// The words joined by one space.
+    text: String,
     /// The words before the first option. A command must start with them.
     first: Vec<String>,
     /// The words from the first option on. Each must be in the command,
@@ -101,6 +135,7 @@ impl CommandPattern {
             .unwrap_or(words.len());
         let (first, rest) = words.split_at(split);
         Ok(CommandPattern {
+            text: words.join(" "),
             first: first.to_vec(),
             rest: rest.to_vec(),
         })

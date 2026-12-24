@@ -22,9 +22,16 @@ use crate::shell;
 #[derive(Debug)]
 pub struct RuleResult<'a> {
     pub rule: &'a Rule,
+    /// Other rules with the same check, counted with `rule`. Each event
+    /// counts once, when any of these rules was loaded.
+    pub merged: Vec<&'a Rule>,
     pub groups: BTreeMap<GroupKey, Counts>,
     /// Sorted by time.
     pub breaks: Vec<Break>,
+    /// The rule counted for at least one event of the main agent.
+    pub loaded_main: bool,
+    /// The rule counted for at least one event of a subagent.
+    pub loaded_subagent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,13 +64,48 @@ pub struct Break {
     pub model: String,
     pub session: String,
     pub subagent: bool,
+    /// The text just before `matched`, at most [`AROUND`] characters.
+    pub before: String,
     /// The part of the call or the text that broke the rule.
     pub matched: String,
+    /// The text just after `matched`, at most [`AROUND`] characters.
+    pub after: String,
+}
+
+/// The characters kept on each side of a break.
+pub const AROUND: usize = 80;
+
+/// What broke a rule, with the text around it.
+struct Found {
+    before: String,
+    matched: String,
+    after: String,
+}
+
+impl Found {
+    fn alone(matched: String) -> Found {
+        Found {
+            before: String::new(),
+            matched,
+            after: String::new(),
+        }
+    }
+
+    /// The part `start..end` of `text`, with the text around it.
+    fn within(text: &str, start: usize, end: usize) -> Found {
+        let before = &text[..start];
+        let skip = before.chars().count().saturating_sub(AROUND);
+        Found {
+            before: before.chars().skip(skip).collect(),
+            matched: text[start..end].to_string(),
+            after: text[end..].chars().take(AROUND).collect(),
+        }
+    }
 }
 
 enum Outcome {
     Followed,
-    Broken(String),
+    Broken(Found),
     NotReadable,
 }
 
@@ -74,14 +116,42 @@ struct Group<'e> {
     broken: HashSet<&'e str>,
 }
 
-/// Checks each rule against `events`, sorted by time as the reader gives
-/// them.
+/// Checks each rule alone against `events`, sorted by time as the reader
+/// gives them.
 pub fn check<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
+    check_sets(rules.iter().map(|rule| vec![rule]).collect(), events)
+}
+
+/// Same as [`check`], but rules with the same check, such as one rule
+/// written in two rule files with other words, give one result. The results
+/// keep the order of the first rule of each set.
+pub fn check_merged<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
+    let mut sets: Vec<Vec<&Rule>> = Vec::new();
+    for rule in rules {
+        match sets
+            .iter_mut()
+            .find(|set| set[0].check.same_as(&rule.check))
+        {
+            Some(set) => set.push(rule),
+            None => sets.push(vec![rule]),
+        }
+    }
+    check_sets(sets, events)
+}
+
+/// Each set holds one or more rules with the same check.
+fn check_sets<'a>(sets: Vec<Vec<&'a Rule>>, events: &[Event]) -> Vec<RuleResult<'a>> {
     let loaded = Loaded::new(events);
-    rules
-        .iter()
-        .map(|rule| {
-            let rule_loaded = rule.text.as_deref().map(|text| loaded.rule(text));
+    sets.into_iter()
+        .map(|set| {
+            let rule = set[0];
+            // `None` when a rule of the set has no text, so that it counts
+            // in every session.
+            let rule_loaded: Option<Vec<_>> = set
+                .iter()
+                .map(|rule| rule.text.as_deref().map(|text| loaded.rule(text)))
+                .collect();
+            let (mut loaded_main, mut loaded_subagent) = (false, false);
             let mut groups: BTreeMap<GroupKey, Group> = BTreeMap::new();
             let mut breaks = Vec::new();
             for event in events {
@@ -95,15 +165,20 @@ pub fn check<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
                 };
                 if rule_loaded
                     .as_ref()
-                    .is_some_and(|since| !since.counts(event))
+                    .is_some_and(|all| !all.iter().any(|since| since.counts(event)))
                 {
                     continue;
+                }
+                let subagent = event.agent != Agent::Main;
+                if subagent {
+                    loaded_subagent = true;
+                } else {
+                    loaded_main = true;
                 }
                 let outcomes = outcomes(&rule.check, block);
                 if outcomes.is_empty() {
                     continue;
                 }
-                let subagent = event.agent != Agent::Main;
                 let key = GroupKey {
                     week: event.time.iso_week(),
                     model: model.clone(),
@@ -119,7 +194,7 @@ pub fn check<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
                             group.counts.checks += 1;
                             group.checked.insert(&event.session);
                         }
-                        Outcome::Broken(matched) => {
+                        Outcome::Broken(found) => {
                             group.counts.checks += 1;
                             group.counts.breaks += 1;
                             group.checked.insert(&event.session);
@@ -129,7 +204,9 @@ pub fn check<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
                                 model: model.clone(),
                                 session: event.session.clone(),
                                 subagent,
-                                matched,
+                                before: found.before,
+                                matched: found.matched,
+                                after: found.after,
                             });
                         }
                     }
@@ -145,8 +222,11 @@ pub fn check<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
                 .collect();
             RuleResult {
                 rule,
+                merged: set[1..].to_vec(),
                 groups,
                 breaks,
+                loaded_main,
+                loaded_subagent,
             }
         })
         .collect()
@@ -175,7 +255,7 @@ fn outcomes(check: &Check, block: &Block) -> Vec<Outcome> {
             };
             let broken = globs.iter().any(|glob: &FileGlob| glob.matches(path));
             vec![if broken {
-                Outcome::Broken(path.clone())
+                Outcome::Broken(Found::alone(path.clone()))
             } else {
                 Outcome::Followed
             }]
@@ -206,8 +286,26 @@ fn forbidden_command(patterns: &[CommandPattern], command: &str) -> Outcome {
         .iter()
         .find(|simple| patterns.iter().any(|p| p.matches(&simple.words)))
         .map_or(Outcome::Followed, |simple| {
-            Outcome::Broken(simple.words.join(" "))
+            Outcome::Broken(in_command(command, simple.words.join(" ")))
         })
+}
+
+/// Finds the simple command `matched` in the text of the call, to keep the
+/// text around it. Quotes and wrappers make the words differ from the text,
+/// and then only the text before the program name is kept.
+fn in_command(command: &str, matched: String) -> Found {
+    if let Some(start) = command.find(&matched) {
+        return Found::within(command, start, start + matched.len());
+    }
+    let program = matched.split(' ').next().unwrap_or_default();
+    match command.find(program) {
+        Some(start) if !program.is_empty() => Found {
+            before: Found::within(command, start, start).before,
+            matched,
+            after: String::new(),
+        },
+        _ => Found::alone(matched),
+    }
 }
 
 fn first_match(forbidden: &[Regex], text: &str) -> Outcome {
@@ -215,7 +313,7 @@ fn first_match(forbidden: &[Regex], text: &str) -> Outcome {
         .iter()
         .find_map(|regex| regex.find(text))
         .map_or(Outcome::Followed, |found| {
-            Outcome::Broken(found.as_str().to_string())
+            Outcome::Broken(Found::within(text, found.start(), found.end()))
         })
 }
 
