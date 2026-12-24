@@ -1,0 +1,4 @@
+# The tests compare exact bytes, so Git must not change the line ends on Windows.
+* text=auto eol=lf
+# The fonts and their licenses stay as their authors published them.
+crates/cli/fonts/* -text
