@@ -260,9 +260,8 @@ fn load(folder: &Path) -> Result<Loaded, Error> {
     if schema.is_some_and(|schema| schema > u64::from(SCHEMA)) {
         return Ok(Loaded::Newer);
     }
-    if let Ok(totals) = serde_json::from_slice::<Totals>(&bytes)
-        && totals.schema == SCHEMA
-    {
+    let totals = serde_json::from_slice::<Totals>(&bytes).ok();
+    if let Some(totals) = totals.filter(|totals| totals.schema == SCHEMA) {
         return Ok(Loaded::Read(totals));
     }
     let mut n = 1;

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -85,7 +86,9 @@ fn write(path: &str, content: &str) -> (&'static str, Value) {
 
 /// The checks and the breaks of one call in a session that loaded the rule.
 fn outcome(options: &str, call: (&str, Value)) -> (usize, usize) {
-    let dir = TempDir::new(&format!("{:x}", fxhash(&call.1.to_string())));
+    // Tests run at the same time, so each call has its own folder.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = TempDir::new(&NEXT.fetch_add(1, Ordering::Relaxed).to_string());
     dir.write(
         "-work-app/s1.jsonl",
         &[instructions("r1", "s1"), tool("c1", "s1", call.0, call.1)],
@@ -95,13 +98,6 @@ fn outcome(options: &str, call: (&str, Value)) -> (usize, usize) {
     let results = check(&rules, &logs.events);
     let counts = results[0].groups.values();
     counts.fold((0, 0), |(c, b), n| (c + n.checks, b + n.breaks))
-}
-
-/// A short name for the folder of a test.
-fn fxhash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf29ce484222325, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x100000001b3)
-    })
 }
 
 #[test]

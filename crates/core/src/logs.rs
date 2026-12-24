@@ -577,8 +577,12 @@ impl Source {
         // The path under `subagents/` is unique in a session, and the
         // session is already in each event.
         let subagent = subagents.map(|at| {
-            let under: PathBuf = parts[at + 1..].iter().collect();
-            AgentId(under.to_string_lossy().into_owned())
+            // With `/` on each system.
+            let under: Vec<_> = parts[at + 1..]
+                .iter()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect();
+            AgentId(under.join("/"))
         });
         Source { session, subagent }
     }

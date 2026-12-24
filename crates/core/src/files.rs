@@ -39,15 +39,27 @@ pub struct Lock {
 const STALE: Duration = Duration::from_secs(120);
 /// How long to wait for another run.
 const WAIT: Duration = Duration::from_secs(30);
+/// How long Windows can refuse a lock file that another run just removed. It
+/// gives the same error for a folder that nobody can write, so this is short.
+const REFUSED: Duration = Duration::from_secs(5);
 
 impl Lock {
     pub fn new(folder: &Path) -> io::Result<Lock> {
         let path = folder.join("yourowneval.lock");
         let start = SystemTime::now();
+        let mut refused: Option<SystemTime> = None;
         loop {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(_) => return Ok(Lock { path }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => refused = None,
+                Err(error)
+                    if cfg!(windows)
+                        && error.kind() == io::ErrorKind::PermissionDenied
+                        && refused
+                            .get_or_insert_with(SystemTime::now)
+                            .elapsed()
+                            .unwrap_or_default()
+                            < REFUSED => {}
                 Err(error) => return Err(error),
             }
             let age = fs::metadata(&path)
