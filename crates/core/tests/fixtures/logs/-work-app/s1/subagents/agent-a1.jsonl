@@ -1,0 +1,2 @@
+{"type":"attachment","uuid":"u20","timestamp":"2026-12-01T10:01:10.000Z","sessionId":"s1","version":"2.1.330","isSidechain":true,"attachment":{"type":"instructions","files":[{"path":"/work/app/CLAUDE.md","type":"Project","content":"- never use npx\n"}]}}
+{"type":"assistant","uuid":"u21","timestamp":"2026-12-01T10:01:20.000Z","sessionId":"s1","version":"2.1.330","isSidechain":true,"message":{"id":"msg_21","model":"claude-haiku-5-5","content":[{"type":"text","text":"Found three tests."}]}}

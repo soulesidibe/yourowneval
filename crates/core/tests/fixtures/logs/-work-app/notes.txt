@@ -1,0 +1,1 @@
+{"type":"assistant","uuid":"u-not-a-log","timestamp":"2026-12-01T10:00:00.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Not in a log file."}]}}
