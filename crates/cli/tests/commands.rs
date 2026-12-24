@@ -226,7 +226,9 @@ fn run_ok(home: &FakeHome, args: &[&str]) -> String {
 #[test]
 fn full_report() {
     let home = home_with("report", RULES);
-    let before = snapshot(&home.path);
+    // The report saves its totals in the folder of the tool, and changes
+    // nothing else.
+    let before = snapshot(&home.path.join("claude"));
     let output = home.run(&ALL);
     assert_eq!(
         stdout(&output),
@@ -260,13 +262,17 @@ See each break: yourowneval show no-npx
         run_ok(&home, &["report", "--days", "36500"]),
         stdout(&output)
     );
-    assert_eq!(snapshot(&home.path), before, "the report changed a file");
+    assert_eq!(
+        snapshot(&home.path.join("claude")),
+        before,
+        "the report changed a file"
+    );
 }
 
 #[test]
 fn report_as_markdown() {
     let home = home_with("markdown", RULES);
-    let before = snapshot(&home.path);
+    let before = snapshot(&home.path.join("claude"));
     let output = home.run(&["report", "--markdown", "--days", "36500"]);
     assert_eq!(stderr(&output), "");
     assert_eq!(output.status.code(), Some(0));
@@ -313,13 +319,17 @@ Made with yourowneval {}.
         ),
         "{with}"
     );
-    assert_eq!(snapshot(&home.path), before, "the report changed a file");
+    assert_eq!(
+        snapshot(&home.path.join("claude")),
+        before,
+        "the report changed a file"
+    );
 }
 
 #[test]
 fn report_as_json() {
     let home = home_with("json", RULES);
-    let before = snapshot(&home.path);
+    let before = snapshot(&home.path.join("claude"));
     let output = home.run(&["report", "--json", "--days", "36500"]);
     assert_eq!(stderr(&output), "");
     assert_eq!(output.status.code(), Some(0));
@@ -365,7 +375,11 @@ fn report_as_json() {
     );
     let value: serde_json::Value = serde_json::from_str(&with).unwrap();
     assert_eq!(value["rules"][0]["text"], "never use npx, use pnpm");
-    assert_eq!(snapshot(&home.path), before, "the report changed a file");
+    assert_eq!(
+        snapshot(&home.path.join("claude")),
+        before,
+        "the report changed a file"
+    );
 }
 
 /// In the Markdown and the JSON, no report is an error: the standard output

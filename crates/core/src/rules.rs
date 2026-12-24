@@ -13,6 +13,10 @@
 //! `text` is the exact rule, used to know if it was loaded. A rule with no
 //! `text` is not from a rule file and counts in every session.
 //!
+//! The tool adds a random `version` to each rule, and gives a new one when
+//! the type or the patterns change, so that the saved weekly totals of the
+//! old check are not mixed with the new.
+//!
 //! `yourowneval init` also keeps the rules that a script cannot check, and
 //! the suggestions that the user refused, so that it does not ask again:
 //!
@@ -48,6 +52,9 @@ pub struct Rule {
     /// A short name that is safe to share.
     pub label: String,
     pub text: Option<String>,
+    /// A random value that the tool replaces when the check changes, so
+    /// that the saved totals of the old check are not mixed with the new.
+    pub version: Option<String>,
     pub check: Check,
 }
 
@@ -78,7 +85,16 @@ impl Check {
     /// Whether both look for the same thing: the same type and the same
     /// patterns, in any order.
     pub fn same_as(&self, other: &Check) -> bool {
-        self.kind() == other.kind() && self.patterns() == other.patterns()
+        self.options() == other.options()
+    }
+
+    /// The type and the patterns, sorted, without repeats. Two checks with
+    /// the same options look for the same thing.
+    pub fn options(&self) -> Vec<String> {
+        std::iter::once(self.kind())
+            .chain(self.patterns())
+            .map(String::from)
+            .collect()
     }
 
     /// The patterns, sorted, without repeats.
@@ -303,6 +319,7 @@ struct RawRule {
     id: Spanned<String>,
     label: Spanned<String>,
     text: Option<Spanned<String>>,
+    version: Option<Spanned<String>>,
     #[serde(rename = "type")]
     kind: Spanned<String>,
     commands: Option<Strings>,
@@ -352,6 +369,15 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
         if let Some(text) = &raw.text {
             if text.get_ref().trim().is_empty() {
                 return Err(invalid(text.span(), "The text is empty.".to_string()));
+            }
+        }
+
+        if let Some(version) = &raw.version {
+            if !valid_version(version.get_ref()) {
+                return Err(invalid(
+                    version.span(),
+                    "The version can use only 1 to 32 small letters and digits.".to_string(),
+                ));
             }
         }
 
@@ -408,6 +434,7 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
             id: id.clone(),
             label: raw.label.into_inner(),
             text: raw.text.map(Spanned::into_inner),
+            version: raw.version.map(Spanned::into_inner),
             check,
         });
     }
@@ -531,6 +558,69 @@ pub fn append(folder: &Path, entries: &[String]) -> io::Result<()> {
     // leave a file that the tool cannot read.
     parse(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
     fs::write(path, text)
+}
+
+/// Sets the version of each rule given by its id, in `rules.toml` in
+/// `folder`. Only the versions change: the rest of the text, with the
+/// comments of the user, is kept as it is.
+pub fn set_versions(folder: &Path, versions: &[(String, String)]) -> io::Result<()> {
+    if versions.is_empty() {
+        return Ok(());
+    }
+    let path = folder.join("rules.toml");
+    let mut text = fs::read_to_string(&path)?;
+    let not_valid = || io::Error::new(io::ErrorKind::InvalidData, "Cannot use rules.toml.");
+    let raw: RawFile = toml::from_str(&text).map_err(|_| not_valid())?;
+    // Each change is a place in the text and two ways to write the new
+    // text: as a line of a table, or in an inline table.
+    let mut edits: Vec<(Range<usize>, String, String)> = Vec::new();
+    for rule in &raw.rule {
+        let rule = rule.get_ref();
+        let Some((_, version)) = versions.iter().find(|(id, _)| id == rule.id.get_ref()) else {
+            continue;
+        };
+        let value = toml_string(version);
+        edits.push(match &rule.version {
+            Some(old) => (old.span(), value.clone(), value),
+            None => {
+                let end = rule.id.span().end;
+                (
+                    end..end,
+                    format!("\nversion = {value}"),
+                    format!(", version = {value}"),
+                )
+            }
+        });
+    }
+    // From the end, so that the places of the other changes stay right.
+    edits.sort_by_key(|(range, _, _)| std::cmp::Reverse(range.start));
+    for (range, line, inline) in edits {
+        let mut edited = text.clone();
+        edited.replace_range(range.clone(), &line);
+        if toml::from_str::<RawFile>(&edited).is_err() {
+            edited = text.clone();
+            edited.replace_range(range, &inline);
+        }
+        text = edited;
+    }
+    // The whole file is checked before it is written, so a mistake can never
+    // leave a file that the tool cannot read.
+    let file = parse(&text).map_err(|_| not_valid())?;
+    for (id, version) in versions {
+        if let Some(rule) = file.rules.iter().find(|rule| rule.id == *id) {
+            if rule.version.as_ref() != Some(version) {
+                return Err(not_valid());
+            }
+        }
+    }
+    crate::files::write(&path, text.as_bytes())
+}
+
+fn valid_version(version: &str) -> bool {
+    (1..=32).contains(&version.len())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// The message of the TOML reader with each quoted value left out. A value

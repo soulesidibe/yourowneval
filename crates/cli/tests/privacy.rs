@@ -192,11 +192,12 @@ fn assert_private(args: &[&str], text: &str) {
 const ALL: [&str; 2] = ["--days", "36500"];
 
 /// The outputs that are made to be shared.
-const OUTPUTS: [&[&str]; 4] = [
+const OUTPUTS: [&[&str]; 5] = [
     &[],
     &["report"],
     &["report", "--markdown"],
     &["report", "--json"],
+    &["report", "--all"],
 ];
 
 #[test]
@@ -216,6 +217,53 @@ fn outputs_show_no_private_part() {
     assert_eq!(value["skipped"]["damaged_lines"], 1, "{json}");
     for rule in value["rules"].as_array().unwrap() {
         assert_eq!(rule["counts"][0]["breaks"], 1, "{json}");
+    }
+
+    // The saved totals stay on the disk long after the logs, so they hold
+    // no private part either, and the breaks were saved.
+    let totals = fs::read_to_string(home.path.join("eval/totals.json")).unwrap();
+    assert_private(&["totals.json"], &totals);
+    let value: serde_json::Value = serde_json::from_str(&totals).unwrap();
+    for id in ["no-npx", "no-src", "no-tapir", "no-lemur"] {
+        assert_eq!(value["rules"][id]["weeks"][0]["breaks"], 1, "{totals}");
+    }
+    // Only the totals of the rules and their versions.
+    let allowed = [
+        "schema",
+        "rules",
+        "version",
+        "weeks",
+        "week",
+        "model",
+        "agent",
+        "checks",
+        "breaks",
+        "sessions",
+        "sessions_with_break",
+        "claude_code_versions",
+        "effort_levels",
+        "no-npx",
+        "no-src",
+        "no-tapir",
+        "no-lemur",
+    ];
+    for key in keys(&value) {
+        assert!(
+            allowed.contains(&key.as_str()),
+            "totals.json has {key}: {totals}"
+        );
+    }
+}
+
+/// Every key of the objects in `value`.
+fn keys(value: &serde_json::Value) -> Vec<String> {
+    match value {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .flat_map(|(key, value)| std::iter::once(key.clone()).chain(keys(value)))
+            .collect(),
+        serde_json::Value::Array(list) => list.iter().flat_map(keys).collect(),
+        _ => Vec::new(),
     }
 }
 

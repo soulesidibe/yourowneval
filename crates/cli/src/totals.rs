@@ -1,0 +1,187 @@
+//! `yourowneval report --all`: the saved totals of all weeks, by model.
+//! Each report also saves its weeks in `totals.json`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::SystemTime;
+
+use yourowneval_core::check::check;
+use yourowneval_core::logs::{self, Event};
+use yourowneval_core::rules::{self, Rule};
+use yourowneval_core::totals::{self, AgentKind, RuleTotals, Saved};
+
+use crate::Style;
+use crate::report::{Cell, LABEL, MAIN, cut, pad, row};
+
+/// A model needs this many weeks with enough checks before a comparison.
+const WEEKS: usize = 5;
+/// The checks of a week that count for a comparison.
+const WEEK_CHECKS: usize = 20;
+
+/// Adds the weeks of `events` to `totals.json`. The report is still right
+/// when the totals cannot be saved, so a problem is only told.
+pub fn save(tool_home: &Path, rules: &[Rule], events: &[Event]) {
+    match totals::save(tool_home, &check(rules, events)) {
+        Ok(saved) => tell(&saved),
+        Err(error) => eprintln!("{error}"),
+    }
+}
+
+fn tell(saved: &Saved) {
+    if saved.newer {
+        eprintln!(
+            "{} was written by a newer version of yourowneval, so it was not changed.\n\
+             Update yourowneval to save the weekly totals again.",
+            totals::FILE
+        );
+    }
+    if let Some(name) = &saved.damaged {
+        eprintln!(
+            "{} could not be read. It was kept as {name}, and new totals were started.",
+            totals::FILE
+        );
+    }
+}
+
+pub fn run(days: u32, root: &Path, tool_home: &Path, style: Style) -> Result<String, String> {
+    let file = match rules::read(tool_home) {
+        Ok(file) => file,
+        Err(rules::Error::Missing) => {
+            return Err(format!(
+                "{}\nRun yourowneval init first.",
+                rules::Error::Missing
+            ));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    // The saved weeks are shown also when Claude Code deleted all its logs.
+    let events = match logs::read(root, days, SystemTime::now()) {
+        Ok(logs) => logs.events,
+        Err(logs::Error::MissingFolder) => Vec::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let saved = totals::save(tool_home, &check(&file.rules, &events)).map_err(|e| e.to_string())?;
+    tell(&saved);
+    Ok(render(&file.rules, &saved.totals.rules, style))
+}
+
+pub fn render(rules: &[Rule], totals: &BTreeMap<String, RuleTotals>, style: Style) -> String {
+    let weeks: Vec<&str> = totals
+        .values()
+        .flat_map(|rule| rule.weeks.iter().map(|w| w.week.as_str()))
+        .collect();
+    let (Some(first), Some(last)) = (weeks.iter().min(), weeks.iter().max()) else {
+        return "No week is saved yet.\n".to_string();
+    };
+    let mut out = if first == last {
+        format!("All saved weeks: {first}\n\n")
+    } else {
+        format!("All saved weeks: {first} to {last}\n\n")
+    };
+    out.push_str(&format!(
+        "{}{}subagents\n",
+        " ".repeat(LABEL),
+        pad("main agent", MAIN)
+    ));
+    let empty = RuleTotals::default();
+    for rule in rules {
+        let totals = totals.get(&rule.id).unwrap_or(&empty);
+        let models = models(totals);
+        let all = |main: bool| {
+            models
+                .values()
+                .map(|m| if main { m.main } else { m.subagents })
+                .fold(Cell::empty("no check"), add)
+        };
+        out.push_str(&row(
+            0,
+            &rule.label,
+            rule.text.is_none(),
+            all(true),
+            all(false),
+            style,
+        ));
+        for (name, model) in &models {
+            // The weeks that count, so that a reader sees why more are needed.
+            let weeks = format!(
+                "({} of {})",
+                crate::number(model.full()),
+                crate::plural(model.weeks.len(), "week counts", "weeks count")
+            );
+            let room = (LABEL - 3).saturating_sub(weeks.len() + 1);
+            let label = format!("{} {weeks}", cut(name, room));
+            out.push_str(&row(2, &label, false, model.main, model.subagents, style));
+        }
+        if models.len() > 1 {
+            let mut short = false;
+            for (name, model) in &models {
+                let full = model.full();
+                if full < WEEKS {
+                    short = true;
+                    out.push_str(&format!(
+                        "  Needs {} on {name} before a comparison.\n",
+                        crate::plural(WEEKS - full, "more week", "more weeks")
+                    ));
+                }
+            }
+            if !short {
+                out.push_str(
+                    "  Enough weeks to compare. The comparison comes in a later version.\n",
+                );
+            }
+        }
+    }
+    out.push_str("\n2 of 50 means 2 breaks in 50 checks.\n");
+    if rules.iter().any(|rule| rule.text.is_none()) {
+        out.push_str("A common check is not in your rule files. Claude was never told it.\n");
+    }
+    out.push_str(&format!(
+        "A week counts for a comparison when it has at least {WEEK_CHECKS} checks.\n"
+    ));
+    out
+}
+
+struct Model {
+    main: Cell,
+    subagents: Cell,
+    /// The checks of each week, main agent and subagents together.
+    weeks: BTreeMap<String, usize>,
+}
+
+/// The weeks of a rule, by model.
+fn models(totals: &RuleTotals) -> BTreeMap<String, Model> {
+    let mut models: BTreeMap<String, Model> = BTreeMap::new();
+    for week in &totals.weeks {
+        let model = models.entry(week.model.clone()).or_insert(Model {
+            main: Cell::empty("no check"),
+            subagents: Cell::empty("no check"),
+            weeks: BTreeMap::new(),
+        });
+        let cell = match week.agent {
+            AgentKind::Main => &mut model.main,
+            AgentKind::Subagent => &mut model.subagents,
+        };
+        cell.checks += week.checks;
+        cell.breaks += week.breaks;
+        *model.weeks.entry(week.week.clone()).or_default() += week.checks;
+    }
+    models
+}
+
+impl Model {
+    /// The weeks with enough checks for a comparison.
+    fn full(&self) -> usize {
+        self.weeks.values().filter(|&&c| c >= WEEK_CHECKS).count()
+    }
+}
+
+fn add(a: Cell, b: Cell) -> Cell {
+    Cell {
+        checks: a.checks + b.checks,
+        breaks: a.breaks + b.breaks,
+        empty: a.empty,
+    }
+}
+
+#[cfg(test)]
+mod tests;

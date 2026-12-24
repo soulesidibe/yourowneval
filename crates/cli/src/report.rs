@@ -17,8 +17,8 @@ use crate::{Style, json, number, plural};
 const ENOUGH: usize = 10;
 
 /// Where the columns start, so that the report fits in 80 columns.
-const LABEL: usize = 46;
-const MAIN: usize = 18;
+pub const LABEL: usize = 46;
+pub const MAIN: usize = 18;
 
 const NO_LOG: &str = "No Claude Code log was found.\n\
                       If your logs are in another folder, use --logs <folder>.\n";
@@ -33,6 +33,7 @@ pub enum Format {
 pub fn run(
     days: u32,
     root: &Path,
+    save: bool,
     tool_home: &Path,
     style: Style,
     format: Format,
@@ -75,6 +76,9 @@ pub fn run(
         }
         Err(error) => return Err(error.to_string()),
     };
+    if save {
+        crate::totals::save(tool_home, &file.rules, &logs.events);
+    }
     match format {
         Format::Json => {
             // One entry for each rule of rules.toml, so that a tool finds
@@ -230,7 +234,7 @@ impl Line {
 }
 
 impl Cell {
-    fn empty(empty: &'static str) -> Cell {
+    pub fn empty(empty: &'static str) -> Cell {
         Cell {
             checks: 0,
             breaks: 0,
@@ -451,7 +455,14 @@ pub fn render(lines: &[Line], judgment: usize, days: u32, style: Style) -> Strin
     out
 }
 
-fn row(indent: usize, label: &str, common: bool, main: Cell, sub: Cell, style: Style) -> String {
+pub fn row(
+    indent: usize,
+    label: &str,
+    common: bool,
+    main: Cell,
+    sub: Cell,
+    style: Style,
+) -> String {
     let mark = if common { " (common check)" } else { "" };
     let room = LABEL - indent - 1 - mark.chars().count();
     let label = format!("{}{mark}", cut(label, room));
@@ -473,12 +484,12 @@ fn row(indent: usize, label: &str, common: bool, main: Cell, sub: Cell, style: S
     )
 }
 
-fn pad(text: &str, width: usize) -> String {
+pub fn pad(text: &str, width: usize) -> String {
     format!("{text:<width$}")
 }
 
 /// At most `max` characters, with `...` when the text was cut.
-fn cut(text: &str, max: usize) -> String {
+pub fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }

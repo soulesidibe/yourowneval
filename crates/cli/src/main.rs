@@ -3,20 +3,24 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use yourowneval_core::{paths, rules};
 
 mod init;
 mod json;
 mod report;
 mod show;
+mod totals;
 
 /// Shows which rules of your CLAUDE.md were followed in your own Claude Code
 /// logs. It sends nothing and reads only the files on this computer.
 #[derive(Parser)]
 #[command(name = "yourowneval", version)]
 struct Cli {
-    /// Folder that holds the Claude Code logs.
+    /// Folder that holds the Claude Code logs. Their counts are not saved in
+    /// the weekly totals, as they can be the logs of another person. If your
+    /// logs are always in another folder, set CLAUDE_CONFIG_DIR instead, as for
+    /// Claude Code.
     #[arg(long, global = true, value_name = "FOLDER")]
     logs: Option<PathBuf>,
 
@@ -48,6 +52,9 @@ enum Command {
         /// Add the text of each rule to the Markdown or the JSON.
         #[arg(long, requires = "format")]
         with_rule_text: bool,
+        /// Show the saved totals of all weeks, by model.
+        #[arg(long, conflicts_with = "format")]
+        all: bool,
     },
     /// Suggest the rules of your rule files that can be checked.
     Init {
@@ -80,12 +87,26 @@ fn main() -> ExitCode {
         markdown: false,
         json: false,
         with_rule_text: false,
+        all: false,
     };
     let result = match cli.command.unwrap_or(default) {
+        Command::Report { all: true, .. } => {
+            if cli.logs.is_some() {
+                Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "--all and --logs cannot be used together. \
+                         The weekly totals hold only the logs of this computer.",
+                    )
+                    .exit();
+            }
+            paths().and_then(|(home, root)| totals::run(cli.days, &root, &home, style))
+        }
         Command::Report {
             markdown,
             json,
             with_rule_text,
+            all: false,
         } => {
             let format = match (markdown, json) {
                 (true, _) => report::Format::Markdown,
@@ -95,7 +116,10 @@ fn main() -> ExitCode {
             paths().and_then(|(home, root)| {
                 report::run(
                     cli.days,
-                    &cli.logs.unwrap_or(root),
+                    cli.logs.as_deref().unwrap_or(&root),
+                    // Logs of another folder can be of another person, so
+                    // they never go in the weekly totals.
+                    cli.logs.is_none(),
                     &home,
                     style,
                     format,
