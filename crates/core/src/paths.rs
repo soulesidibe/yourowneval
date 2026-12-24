@@ -1,0 +1,61 @@
+//! Where the tool keeps its files and where it finds the logs.
+//!
+//! These functions only compute paths. They never create a folder, so that
+//! a command which writes nothing leaves no trace on the disk.
+
+use std::env;
+use std::ffi::OsString;
+use std::fmt;
+use std::path::PathBuf;
+
+/// The folder of the tool: `$YOUROWNEVAL_HOME`, or `~/.yourowneval`.
+pub fn tool_home() -> Result<PathBuf, Error> {
+    tool_home_from(env::var_os("YOUROWNEVAL_HOME"), env::home_dir())
+}
+
+/// The root of the Claude Code logs: `$CLAUDE_CONFIG_DIR/projects`, or
+/// `~/.claude/projects`.
+pub fn log_root() -> Result<PathBuf, Error> {
+    log_root_from(env::var_os("CLAUDE_CONFIG_DIR"), env::home_dir())
+}
+
+/// Same as [`tool_home`], with the variable and the home folder given, so
+/// tests do not have to change the environment of the process.
+fn tool_home_from(var: Option<OsString>, home: Option<PathBuf>) -> Result<PathBuf, Error> {
+    match non_empty(var) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(home.ok_or(Error::NoHome)?.join(".yourowneval")),
+    }
+}
+
+/// Same as [`log_root`], with the variable and the home folder given.
+fn log_root_from(var: Option<OsString>, home: Option<PathBuf>) -> Result<PathBuf, Error> {
+    let config = match non_empty(var) {
+        Some(dir) => PathBuf::from(dir),
+        None => home.ok_or(Error::NoHome)?.join(".claude"),
+    };
+    Ok(config.join("projects"))
+}
+
+// A variable set to an empty string is a common way to unset it in a shell.
+fn non_empty(var: Option<OsString>) -> Option<OsString> {
+    var.filter(|value| !value.is_empty())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    NoHome,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NoHome => write!(f, "Cannot find your home folder."),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests;

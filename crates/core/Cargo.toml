@@ -1,0 +1,9 @@
+[package]
+name = "yourowneval_core"
+description = "Logic of yourowneval. It never prints and never exits the process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

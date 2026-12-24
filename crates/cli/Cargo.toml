@@ -1,0 +1,11 @@
+[package]
+name = "yourowneval"
+description = "Shows which rules of your CLAUDE.md were followed in your own Claude Code logs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Reads the command line arguments and writes the help and version text.
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
