@@ -39,7 +39,7 @@ fn invalid(text: &str) -> (usize, String) {
 
 #[test]
 fn reads_the_four_types() {
-    let rules = parse(ALL_TYPES).unwrap();
+    let rules = parse(ALL_TYPES).unwrap().rules;
     let ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["no-npx", "no-env", "no-wip", "no-em-dash"]);
     assert_eq!(rules[0].label, "Never use npx");
@@ -55,14 +55,14 @@ fn reads_the_four_types() {
 
 #[test]
 fn a_rule_without_text_has_none() {
-    let rules = parse(ALL_TYPES).unwrap();
+    let rules = parse(ALL_TYPES).unwrap().rules;
     assert_eq!(rules[3].text, None);
 }
 
 #[test]
 fn an_empty_file_has_no_rule() {
-    assert!(parse("").unwrap().is_empty());
-    assert!(parse("# nothing yet\n").unwrap().is_empty());
+    assert!(parse("").unwrap().rules.is_empty());
+    assert!(parse("# nothing yet\n").unwrap().rules.is_empty());
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn read_finds_the_file_in_the_folder() {
     fs::create_dir_all(&folder).unwrap();
     assert_eq!(read(&folder).unwrap_err(), Error::Missing);
     fs::write(folder.join("rules.toml"), ALL_TYPES).unwrap();
-    assert_eq!(read(&folder).unwrap().len(), 4);
+    assert_eq!(read(&folder).unwrap().rules.len(), 4);
     fs::write(folder.join("rules.toml"), [0xff, 0xfe]).unwrap();
     assert!(matches!(read(&folder), Err(Error::Invalid { line: 1, .. })));
     let _ = fs::remove_dir_all(&folder);
@@ -291,4 +291,94 @@ fn a_glob_with_a_leading_slash_matches_the_whole_path() {
     assert!(lock.matches("/work/app/pnpm.lock"));
     assert!(!lock.matches("/other/work/app/pnpm.lock"));
     assert!(!lock.matches("/work/app/sub/pnpm.lock"));
+}
+
+#[test]
+fn reads_the_judgment_rules_and_the_refused_suggestions() {
+    let file = parse(
+        "[[judgment]]\ntext = \"never use global state\"\n\n[[declined]]\ntext = \"avoid yarn\"\n\n[[declined]]\nid = \"no-em-dash\"\n",
+    )
+    .unwrap();
+    assert_eq!(file.judgment, ["never use global state"]);
+    assert_eq!(
+        file.declined,
+        [
+            Declined::Text("avoid yarn".to_string()),
+            Declined::Id("no-em-dash".to_string())
+        ]
+    );
+    assert_eq!(
+        invalid("[[declined]]\ntext = \"a\"\nid = \"b\"\n"),
+        (
+            1,
+            "A declined entry needs a text or an id, not both.".to_string()
+        )
+    );
+    assert_eq!(
+        invalid("[[judgment]]\ntext = \" \"\n"),
+        (2, "The text is empty.".to_string())
+    );
+}
+
+#[test]
+fn written_entries_read_back_the_same() {
+    let label = "Never say \"ok\\\\\" \u{2014} or a tab\t";
+    let patterns = ["(?i)\\bok\\b".to_string(), "\u{7f}".to_string()];
+    let text = rule_toml(
+        "no-ok",
+        label,
+        Some("line one\nline two"),
+        "reply_text",
+        &patterns,
+    ) + &judgment_toml("never \"guess\"")
+        + &declined_toml(&Declined::Id("no-em-dash".to_string()))
+        + &declined_toml(&Declined::Text("avoid yarn".to_string()));
+    let file = parse(&text).unwrap();
+    assert_eq!(file.rules[0].label, label);
+    assert_eq!(file.rules[0].text.as_deref(), Some("line one\nline two"));
+    let Check::ReplyText(forbidden) = &file.rules[0].check else {
+        panic!("wrong check");
+    };
+    assert!(forbidden[0].is_match("OK then"));
+    assert_eq!(file.judgment, ["never \"guess\""]);
+    assert_eq!(file.declined.len(), 2);
+}
+
+#[test]
+fn append_keeps_the_text_of_the_user_and_creates_the_folder() {
+    let folder = std::env::temp_dir()
+        .join(format!("yourowneval-append-{}", std::process::id()))
+        .join("eval");
+    let _ = fs::remove_dir_all(&folder);
+    append(&folder, &[]).unwrap();
+    assert!(!folder.exists(), "nothing to write creates nothing");
+
+    append(&folder, &[judgment_toml("never use global state")]).unwrap();
+    let mut text = fs::read_to_string(folder.join("rules.toml")).unwrap();
+    text.push_str("# My own note.\n");
+    fs::write(folder.join("rules.toml"), &text).unwrap();
+    let rule = rule_toml(
+        "no-npx",
+        "Never use npx",
+        None,
+        "forbidden_command",
+        &["npx".to_string()],
+    );
+    append(&folder, &[rule]).unwrap();
+    let text = fs::read_to_string(folder.join("rules.toml")).unwrap();
+    assert!(text.contains("# My own note.\n\n[[rule]]\n"), "{text}");
+    let file = parse(&text).unwrap();
+    assert_eq!(file.rules.len(), 1);
+    assert_eq!(file.judgment.len(), 1);
+
+    let wrong = rule_toml(
+        "no-npx",
+        "Again",
+        None,
+        "forbidden_command",
+        &["npx".to_string()],
+    );
+    assert!(append(&folder, &[wrong]).is_err());
+    assert_eq!(fs::read_to_string(folder.join("rules.toml")).unwrap(), text);
+    let _ = fs::remove_dir_all(folder.parent().unwrap());
 }

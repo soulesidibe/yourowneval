@@ -19,6 +19,12 @@ pub fn log_root() -> Result<PathBuf, Error> {
     log_root_from(env::var_os("CLAUDE_CONFIG_DIR"), env::home_dir())
 }
 
+/// The rule file of the user: `$CLAUDE_CONFIG_DIR/CLAUDE.md`, or
+/// `~/.claude/CLAUDE.md`.
+pub fn user_rules() -> Result<PathBuf, Error> {
+    user_rules_from(env::var_os("CLAUDE_CONFIG_DIR"), env::home_dir())
+}
+
 /// Same as [`tool_home`], with the variable and the home folder given, so
 /// tests do not have to change the environment of the process.
 fn tool_home_from(var: Option<OsString>, home: Option<PathBuf>) -> Result<PathBuf, Error> {
@@ -30,11 +36,19 @@ fn tool_home_from(var: Option<OsString>, home: Option<PathBuf>) -> Result<PathBu
 
 /// Same as [`log_root`], with the variable and the home folder given.
 fn log_root_from(var: Option<OsString>, home: Option<PathBuf>) -> Result<PathBuf, Error> {
-    let config = match non_empty(var) {
-        Some(dir) => PathBuf::from(dir),
-        None => home.ok_or(Error::NoHome)?.join(".claude"),
-    };
-    Ok(config.join("projects"))
+    Ok(claude_dir_from(var, home)?.join("projects"))
+}
+
+/// Same as [`user_rules`], with the variable and the home folder given.
+fn user_rules_from(var: Option<OsString>, home: Option<PathBuf>) -> Result<PathBuf, Error> {
+    Ok(claude_dir_from(var, home)?.join("CLAUDE.md"))
+}
+
+fn claude_dir_from(var: Option<OsString>, home: Option<PathBuf>) -> Result<PathBuf, Error> {
+    match non_empty(var) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(home.ok_or(Error::NoHome)?.join(".claude")),
+    }
 }
 
 // A variable set to an empty string is a common way to unset it in a shell.

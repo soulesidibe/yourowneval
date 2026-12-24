@@ -55,3 +55,11 @@ fn tool_home_ignores_empty_yourowneval_home() {
 fn tool_home_fails_without_variable_and_home() {
     assert_eq!(tool_home_from(None, None), Err(Error::NoHome));
 }
+
+#[test]
+fn user_rules_are_in_the_claude_folder() {
+    let file = user_rules_from(None, home());
+    assert_eq!(file, Ok(PathBuf::from("/home/me/.claude/CLAUDE.md")));
+    let file = user_rules_from(Some("/work/claude".into()), None);
+    assert_eq!(file, Ok(PathBuf::from("/work/claude/CLAUDE.md")));
+}

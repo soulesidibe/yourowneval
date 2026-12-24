@@ -1,0 +1,205 @@
+//! Decides what `yourowneval init` suggests: the rules of the rule files
+//! that a script can check, each once, without the ones that the user
+//! already confirmed or refused.
+
+use std::collections::HashSet;
+
+use crate::check::check;
+use crate::logs::Event;
+use crate::rules::{self, Declined, RulesFile};
+use crate::suggest::{self, Suggestion, Verdict};
+
+/// A check to suggest, with what it found in the logs of the period.
+#[derive(Debug)]
+pub struct Proposal {
+    pub id: String,
+    /// The rule text from a rule file. A common check has none.
+    pub text: Option<String>,
+    pub suggestion: Suggestion,
+    pub checks: usize,
+    pub breaks: usize,
+}
+
+#[derive(Debug)]
+pub struct Plan {
+    pub proposals: Vec<Proposal>,
+    /// The new rules that need human judgment.
+    pub judgment: Vec<String>,
+    /// No rule of the files can be checked, so the common checks are
+    /// offered.
+    pub nothing_checkable: bool,
+}
+
+/// A check that many people want and that is not from a rule file.
+pub struct Common {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub kind: &'static str,
+    pub patterns: &'static [&'static str],
+    pub looks_for: &'static str,
+}
+
+pub const COMMON: [Common; 3] = [
+    Common {
+        id: "no-em-dash",
+        label: "No em dashes in replies",
+        kind: suggest::REPLY_TEXT,
+        patterns: &["\u{2014}"],
+        looks_for: "Replies that contain an em dash",
+    },
+    Common {
+        id: "no-co-author",
+        label: "No co-author line in commits",
+        kind: suggest::COMMIT_MESSAGE,
+        patterns: &["(?im)^co-authored-by:"],
+        looks_for: "Commit messages that contain a Co-authored-by line",
+    },
+    Common {
+        id: "no-no-verify",
+        label: "No git commit --no-verify",
+        kind: suggest::FORBIDDEN_COMMAND,
+        patterns: &["git commit --no-verify", "git commit -n"],
+        looks_for: "Bash commands that run git commit --no-verify or git commit -n",
+    },
+];
+
+/// Reads the rule files, in order, and tells what to suggest. `events` are
+/// the events of the period, used to count the breaks of each suggestion.
+pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
+    let mut known: HashSet<String> = existing
+        .rules
+        .iter()
+        .filter_map(|rule| rule.text.as_deref())
+        .chain(existing.judgment.iter().map(String::as_str))
+        .map(suggest::key)
+        .collect();
+    let mut ids: HashSet<String> = existing.rules.iter().map(|rule| rule.id.clone()).collect();
+    for declined in &existing.declined {
+        match declined {
+            Declined::Text(text) => known.insert(suggest::key(text)),
+            Declined::Id(id) => ids.insert(id.clone()),
+        };
+    }
+
+    let mut found: Vec<(Option<String>, Suggestion)> = Vec::new();
+    let mut judgment = Vec::new();
+    let mut checkable = false;
+    let mut seen = HashSet::new();
+    for file in files {
+        for text in suggest::candidates(file) {
+            let key = suggest::key(&text);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            match suggest::classify(&text) {
+                Verdict::NotARule => {}
+                Verdict::Judgment if !known.contains(&key) => judgment.push(text),
+                Verdict::Judgment => {}
+                Verdict::Check(suggestion) => {
+                    checkable = true;
+                    if !known.contains(&key) {
+                        found.push((Some(text), suggestion));
+                    }
+                }
+            }
+        }
+    }
+    if !checkable {
+        for common in &COMMON {
+            if !ids.contains(common.id) {
+                found.push((
+                    None,
+                    Suggestion {
+                        kind: common.kind,
+                        patterns: common.patterns.iter().map(|p| p.to_string()).collect(),
+                        label: common.label.to_string(),
+                        looks_for: common.looks_for.to_string(),
+                    },
+                ));
+            }
+        }
+    }
+
+    let mut proposals = Vec::new();
+    let mut parsed = Vec::new();
+    for (text, suggestion) in found {
+        let id = match &text {
+            Some(_) => unique_id(&slug(&suggestion.label), &ids),
+            None => COMMON
+                .iter()
+                .find(|common| common.label == suggestion.label)
+                .map_or_else(|| slug(&suggestion.label), |common| common.id.to_string()),
+        };
+        let toml = rules::rule_toml(
+            &id,
+            &suggestion.label,
+            text.as_deref(),
+            suggestion.kind,
+            &suggestion.patterns,
+        );
+        // A pattern that the rule file cannot hold, like a wrong glob, makes
+        // the rule one that needs human judgment.
+        match rules::parse(&toml).map(|file| file.rules.into_iter().next()) {
+            Ok(Some(rule)) => {
+                ids.insert(id.clone());
+                parsed.push(rule);
+                proposals.push(Proposal {
+                    id,
+                    text,
+                    suggestion,
+                    checks: 0,
+                    breaks: 0,
+                });
+            }
+            _ => judgment.extend(text),
+        }
+    }
+    for (proposal, result) in proposals.iter_mut().zip(check(&parsed, events)) {
+        for counts in result.groups.values() {
+            proposal.checks += counts.checks;
+            proposal.breaks += counts.breaks;
+        }
+    }
+    Plan {
+        proposals,
+        judgment,
+        nothing_checkable: !checkable,
+    }
+}
+
+/// An id made of the first words of a label.
+fn slug(label: &str) -> String {
+    const MAX: usize = 40;
+    let mut id = String::new();
+    for word in label
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        if !id.is_empty() && id.len() + 1 + word.len() > MAX {
+            break;
+        }
+        if !id.is_empty() {
+            id.push('-');
+        }
+        id.push_str(word);
+    }
+    if id.is_empty() {
+        id.push_str("rule");
+    }
+    id.truncate(MAX);
+    id
+}
+
+fn unique_id(base: &str, ids: &HashSet<String>) -> String {
+    if !ids.contains(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|id| !ids.contains(id))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests;

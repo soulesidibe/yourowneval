@@ -1,0 +1,186 @@
+//! What `init` suggests from rule files, with invented files and logs.
+
+use yourowneval_core::init::{COMMON, plan};
+use yourowneval_core::logs::{
+    Agent, Block, Event, EventKind, RuleFile, RuleKind, Timestamp, ToolCall, ToolInput,
+};
+use yourowneval_core::rules::{Declined, RulesFile, parse};
+
+fn rules_loaded(content: &str) -> Event {
+    Event {
+        session: "s1".to_string(),
+        time: Timestamp(1_000),
+        version: None,
+        agent: Agent::Main,
+        kind: EventKind::RulesLoaded {
+            files: vec![RuleFile {
+                path: "/work/app/CLAUDE.md".to_string(),
+                kind: RuleKind::Project,
+                content: content.to_string(),
+            }],
+        },
+    }
+}
+
+fn bash(command: &str, time: i64) -> Event {
+    Event {
+        session: "s1".to_string(),
+        time: Timestamp(time),
+        version: None,
+        agent: Agent::Main,
+        kind: EventKind::Assistant {
+            model: "claude-opus-5-5".to_string(),
+            effort: None,
+            block: Block::ToolCall(ToolCall {
+                id: format!("t{time}"),
+                name: "Bash".to_string(),
+                input: ToolInput::Bash {
+                    command: command.to_string(),
+                },
+            }),
+        },
+    }
+}
+
+const PROJECT: &str = "\
+# Project
+
+- Never use npx, use pnpm dlx.
+- Never use global state.
+- Do not edit files in `dist/`.
+";
+
+#[test]
+fn suggests_checks_and_keeps_judgment_rules_with_the_breaks_of_the_period() {
+    let events = vec![
+        rules_loaded(PROJECT),
+        bash("npx create-thing", 2_000),
+        bash("pnpm test", 3_000),
+    ];
+    let plan = plan(&[PROJECT.to_string()], &RulesFile::default(), &events);
+    assert!(!plan.nothing_checkable);
+    let found: Vec<(&str, &str, usize, usize)> = plan
+        .proposals
+        .iter()
+        .map(|p| (p.id.as_str(), p.suggestion.kind, p.checks, p.breaks))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("never-use-npx", "forbidden_command", 2, 1),
+            ("do-not-edit-files-in-dist", "protected_files", 0, 0),
+        ]
+    );
+    assert_eq!(
+        plan.proposals[0].text.as_deref(),
+        Some("Never use npx, use pnpm dlx.")
+    );
+    assert_eq!(plan.judgment, ["Never use global state."]);
+}
+
+#[test]
+fn the_same_rule_in_two_files_is_suggested_once() {
+    let user = "- **Never** use `npx`, use pnpm dlx\n- Never use global state\n";
+    let plan = plan(
+        &[user.to_string(), PROJECT.to_string()],
+        &RulesFile::default(),
+        &[],
+    );
+    let texts: Vec<Option<&str>> = plan.proposals.iter().map(|p| p.text.as_deref()).collect();
+    assert_eq!(
+        texts,
+        [
+            Some("**Never** use `npx`, use pnpm dlx"),
+            Some("Do not edit files in `dist/`.")
+        ]
+    );
+    assert_eq!(plan.judgment, ["Never use global state"]);
+}
+
+#[test]
+fn a_second_run_asks_only_about_new_rules() {
+    let existing = parse(
+        r#"
+[[rule]]
+id = "never-use-npx"
+label = "No npx"
+text = "Never use npx, use pnpm dlx."
+type = "forbidden_command"
+commands = ["npx"]
+
+[[judgment]]
+text = "never use global state"
+"#,
+    )
+    .unwrap();
+    let plan = plan(&[PROJECT.to_string()], &existing, &[]);
+    let ids: Vec<&str> = plan.proposals.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["do-not-edit-files-in-dist"]);
+    assert!(plan.judgment.is_empty());
+
+    let mut existing = existing;
+    existing
+        .declined
+        .push(Declined::Text("Do not edit files in `dist/`.".to_string()));
+    let plan = plan_again(&existing);
+    assert!(plan.proposals.is_empty());
+    assert!(!plan.nothing_checkable);
+}
+
+fn plan_again(existing: &RulesFile) -> yourowneval_core::init::Plan {
+    plan(&[PROJECT.to_string()], existing, &[])
+}
+
+#[test]
+fn a_new_id_never_takes_an_id_in_use() {
+    let existing = parse(
+        r#"
+[[rule]]
+id = "never-use-npx"
+label = "Something else"
+type = "reply_text"
+forbidden = ["x"]
+"#,
+    )
+    .unwrap();
+    let plan = plan(&[PROJECT.to_string()], &existing, &[]);
+    assert_eq!(plan.proposals[0].id, "never-use-npx-2");
+}
+
+#[test]
+fn only_judgment_rules_offer_the_common_checks() {
+    let file = "Never use global state. Keep functions short.\n";
+    let plan = plan(&[file.to_string()], &RulesFile::default(), &[]);
+    assert!(plan.nothing_checkable);
+    assert_eq!(plan.judgment.len(), 2);
+    let ids: Vec<&str> = plan.proposals.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["no-em-dash", "no-co-author", "no-no-verify"]);
+    assert!(plan.proposals.iter().all(|p| p.text.is_none()));
+}
+
+#[test]
+fn no_rule_file_offers_the_common_checks_except_the_ones_known() {
+    let mut existing = RulesFile::default();
+    existing
+        .declined
+        .push(Declined::Id("no-em-dash".to_string()));
+    let plan = plan(&[], &existing, &[]);
+    assert!(plan.nothing_checkable);
+    let ids: Vec<&str> = plan.proposals.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["no-co-author", "no-no-verify"]);
+    assert_eq!(COMMON.len(), 3);
+}
+
+#[test]
+fn one_checkable_sentence_of_an_item_gives_a_suggestion_with_the_whole_item() {
+    let item = "Titles in sentence case. No em dashes or en dashes anywhere.";
+    let plan = plan(&[format!("- {item}\n")], &RulesFile::default(), &[]);
+    assert_eq!(plan.proposals.len(), 1);
+    let proposal = &plan.proposals[0];
+    assert_eq!(proposal.text.as_deref(), Some(item));
+    assert_eq!(
+        proposal.suggestion.label,
+        "No em dashes or en dashes anywhere"
+    );
+    assert!(plan.judgment.is_empty());
+}

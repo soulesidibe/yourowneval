@@ -7,6 +7,8 @@ use yourowneval_core::check::{RuleResult, check};
 use yourowneval_core::rules::Check;
 use yourowneval_core::{logs, paths, rules};
 
+mod init;
+
 /// Shows which rules of your CLAUDE.md were followed in your own Claude Code
 /// logs. It sends nothing and reads only the files on this computer.
 #[derive(Parser)]
@@ -24,9 +26,13 @@ struct Cli {
 enum Command {
     /// Show which rules were followed and which were broken. This is the default.
     Report,
-    /// Set up yourowneval.
-    Init,
-    /// List the rules found in your CLAUDE.md.
+    /// Suggest the rules of your rule files that can be checked.
+    Init {
+        /// Accept all suggestions without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// List the rules to check and the rules that need human judgment.
     Rules,
     /// Show the details of one rule.
     Show {
@@ -49,7 +55,24 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Report | Command::Init | Command::Rules => {
+        Command::Init { yes } => match init::run(yes, cli.logs) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("{message}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Rules => match list_rules() {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Report => {
             eprintln!("not available yet");
             ExitCode::FAILURE
         }
@@ -59,9 +82,51 @@ fn main() -> ExitCode {
 /// Reads every log, whatever its age.
 const ALL_DAYS: u32 = u32::MAX;
 
+fn list_rules() -> Result<String, String> {
+    let home = paths::tool_home().map_err(|e| e.to_string())?;
+    let file = match rules::read(&home) {
+        Ok(file) => file,
+        Err(rules::Error::Missing) => {
+            return Err(format!(
+                "{}\nRun yourowneval init first.",
+                rules::Error::Missing
+            ));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut out = String::new();
+    if file.rules.is_empty() {
+        out.push_str("Rules to check: none.\n");
+    } else {
+        out.push_str(&format!("Rules to check ({}):\n", file.rules.len()));
+        for rule in &file.rules {
+            let kind = match rule.check {
+                Check::ForbiddenCommand(_) => "forbidden_command",
+                Check::ProtectedFiles(_) => "protected_files",
+                Check::CommitMessage(_) => "commit_message",
+                Check::ReplyText(_) => "reply_text",
+            };
+            out.push_str(&format!("  {}  {}  ({kind})\n", rule.id, rule.label));
+        }
+    }
+    if file.judgment.is_empty() {
+        out.push_str("\nRules that need human judgment: none.\n");
+    } else {
+        out.push_str(&format!(
+            "\nRules that need human judgment ({}):\n",
+            file.judgment.len()
+        ));
+        for text in &file.judgment {
+            let text: Vec<&str> = text.split_whitespace().collect();
+            out.push_str(&format!("  {}\n", text.join(" ")));
+        }
+    }
+    Ok(out)
+}
+
 fn show(rule_id: &str, logs: Option<PathBuf>) -> Result<String, String> {
     let home = paths::tool_home().map_err(|e| e.to_string())?;
-    let rules = rules::read(&home).map_err(|e| e.to_string())?;
+    let rules = rules::read(&home).map_err(|e| e.to_string())?.rules;
     let rule = rules
         .iter()
         .find(|rule| rule.id == rule_id)

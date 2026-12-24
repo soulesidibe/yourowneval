@@ -12,6 +12,22 @@
 //!
 //! `text` is the exact rule, used to know if it was loaded. A rule with no
 //! `text` is not from a rule file and counts in every session.
+//!
+//! `yourowneval init` also keeps the rules that a script cannot check, and
+//! the suggestions that the user refused, so that it does not ask again:
+//!
+//! ```toml
+//! [[judgment]]
+//! text = "never use global state"
+//!
+//! [[declined]]
+//! text = "avoid yarn"
+//!
+//! [[declined]]
+//! id = "no-em-dash"
+//! ```
+//!
+//! A refused check that is not from a rule file is kept by its id.
 
 use std::fmt;
 use std::fs;
@@ -61,7 +77,7 @@ pub struct CommandPattern {
 
 /// The shell reader drops these wrappers and keeps the command they run, so
 /// a rule cannot name them.
-const WRAPPERS: [&str; 6] = ["sudo", "env", "command", "time", "nohup", "exec"];
+pub const WRAPPERS: [&str; 6] = ["sudo", "env", "command", "time", "nohup", "exec"];
 
 impl CommandPattern {
     fn new(text: &str) -> Result<CommandPattern, String> {
@@ -185,8 +201,26 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Everything that `rules.toml` holds.
+#[derive(Debug, Default)]
+pub struct RulesFile {
+    pub rules: Vec<Rule>,
+    /// The texts of the rules that need human judgment.
+    pub judgment: Vec<String>,
+    pub declined: Vec<Declined>,
+}
+
+/// A suggestion that the user refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Declined {
+    /// A rule text from a rule file.
+    Text(String),
+    /// A check that is not from a rule file.
+    Id(String),
+}
+
 /// Reads `rules.toml` in `folder`.
-pub fn read(folder: &Path) -> Result<Vec<Rule>, Error> {
+pub fn read(folder: &Path) -> Result<RulesFile, Error> {
     let bytes = match fs::read(folder.join("rules.toml")) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Error::Missing),
@@ -209,6 +243,23 @@ pub fn read(folder: &Path) -> Result<Vec<Rule>, Error> {
 struct RawFile {
     #[serde(default)]
     rule: Vec<Spanned<RawRule>>,
+    #[serde(default)]
+    judgment: Vec<RawJudgment>,
+    #[serde(default)]
+    declined: Vec<Spanned<RawDeclined>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawJudgment {
+    text: Spanned<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDeclined {
+    text: Option<String>,
+    id: Option<String>,
 }
 
 type Strings = Spanned<Vec<Spanned<String>>>;
@@ -227,7 +278,7 @@ struct RawRule {
 }
 
 /// Reads the text of a `rules.toml` file.
-pub fn parse(text: &str) -> Result<Vec<Rule>, Error> {
+pub fn parse(text: &str) -> Result<RulesFile, Error> {
     let invalid = |span: Range<usize>, reason: String| invalid(text, span, reason);
     let raw: RawFile = toml::from_str(text).map_err(|error| {
         let mut reason = error.message().trim().to_string();
@@ -327,7 +378,126 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, Error> {
             check,
         });
     }
-    Ok(rules)
+
+    let mut judgment = Vec::new();
+    for raw in raw.judgment {
+        if raw.text.get_ref().trim().is_empty() {
+            return Err(invalid(raw.text.span(), "The text is empty.".to_string()));
+        }
+        judgment.push(raw.text.into_inner());
+    }
+    let mut declined = Vec::new();
+    for raw in raw.declined {
+        let span = raw.span();
+        declined.push(match raw.into_inner() {
+            RawDeclined {
+                text: Some(text),
+                id: None,
+            } => Declined::Text(text),
+            RawDeclined {
+                text: None,
+                id: Some(id),
+            } => Declined::Id(id),
+            _ => {
+                return Err(invalid(
+                    span,
+                    "A declined entry needs a text or an id, not both.".to_string(),
+                ));
+            }
+        });
+    }
+    Ok(RulesFile {
+        rules,
+        judgment,
+        declined,
+    })
+}
+
+/// The `rules.toml` text of one rule.
+pub fn rule_toml(
+    id: &str,
+    label: &str,
+    text: Option<&str>,
+    kind: &str,
+    patterns: &[String],
+) -> String {
+    let list = match kind {
+        "forbidden_command" => "commands",
+        "protected_files" => "files",
+        _ => "forbidden",
+    };
+    let mut out = format!(
+        "[[rule]]\nid = {}\nlabel = {}\n",
+        toml_string(id),
+        toml_string(label)
+    );
+    if let Some(text) = text {
+        out.push_str(&format!("text = {}\n", toml_string(text)));
+    }
+    let items: Vec<String> = patterns.iter().map(|p| toml_string(p)).collect();
+    out.push_str(&format!(
+        "type = {}\n{list} = [{}]\n",
+        toml_string(kind),
+        items.join(", ")
+    ));
+    out
+}
+
+/// The `rules.toml` text of a rule that needs human judgment.
+pub fn judgment_toml(text: &str) -> String {
+    format!("[[judgment]]\ntext = {}\n", toml_string(text))
+}
+
+/// The `rules.toml` text of a refused suggestion.
+pub fn declined_toml(declined: &Declined) -> String {
+    match declined {
+        Declined::Text(text) => format!("[[declined]]\ntext = {}\n", toml_string(text)),
+        Declined::Id(id) => format!("[[declined]]\nid = {}\n", toml_string(id)),
+    }
+}
+
+/// A TOML basic string.
+fn toml_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Adds entries at the end of `rules.toml` in `folder`, and creates the
+/// folder and the file when they are missing. The text already there is
+/// kept as it is, with the comments and changes of the user.
+pub fn append(folder: &Path, entries: &[String]) -> io::Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(folder)?;
+    let path = folder.join("rules.toml");
+    let mut text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        if !text.is_empty() && !text.ends_with("\n\n") {
+            text.push_str(if text.ends_with('\n') { "\n" } else { "\n\n" });
+        }
+        text.push_str(entry);
+    }
+    // The whole file is checked before it is written, so a mistake can never
+    // leave a file that the tool cannot read.
+    parse(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    fs::write(path, text)
 }
 
 fn invalid(text: &str, span: Range<usize>, reason: String) -> Error {

@@ -6,7 +6,7 @@
 use std::env;
 use std::path::PathBuf;
 
-use yourowneval_core::paths::{log_root, tool_home};
+use yourowneval_core::paths::{log_root, tool_home, user_rules};
 
 #[test]
 fn paths_follow_the_environment_variables() {
@@ -20,6 +20,10 @@ fn paths_follow_the_environment_variables() {
     }
     assert_eq!(log_root(), Ok(PathBuf::from("/home/me/.claude/projects")));
     assert_eq!(tool_home(), Ok(PathBuf::from("/home/me/.yourowneval")));
+    assert_eq!(
+        user_rules(),
+        Ok(PathBuf::from("/home/me/.claude/CLAUDE.md"))
+    );
 
     unsafe {
         env::set_var("CLAUDE_CONFIG_DIR", "/work/claude");

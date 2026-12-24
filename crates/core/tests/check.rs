@@ -246,7 +246,7 @@ fn write_logs(dir: &TempDir) -> Logs {
 }
 
 fn rules() -> Vec<Rule> {
-    parse(RULES).unwrap()
+    parse(RULES).unwrap().rules
 }
 
 fn result<'a>(results: &'a [RuleResult<'a>], id: &str) -> &'a RuleResult<'a> {
