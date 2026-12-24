@@ -12,7 +12,11 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::rules::WRAPPERS;
+use crate::rules::{CodeScope, WRAPPERS};
+
+mod code;
+
+pub use code::Langs;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
@@ -23,11 +27,16 @@ pub struct Suggestion {
     pub label: String,
     /// What the check looks for, in words.
     pub looks_for: String,
+    /// The files and the place of a `code_text` rule.
+    pub scope: Option<CodeScope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Check(Suggestion),
+    /// One check for each type of rule, from a list of forbidden things
+    /// of more than one type.
+    Checks(Vec<Suggestion>),
     /// A rule that a script cannot check.
     Judgment,
     /// A text that tells nothing to do, like a description.
@@ -38,11 +47,33 @@ pub const FORBIDDEN_COMMAND: &str = "forbidden_command";
 pub const PROTECTED_FILES: &str = "protected_files";
 pub const COMMIT_MESSAGE: &str = "commit_message";
 pub const REPLY_TEXT: &str = "reply_text";
+pub const CODE_TEXT: &str = "code_text";
 
 /// The possible rules of a file: each list item and each sentence of the
 /// other text. Code blocks, headings, tables and comments are left out.
 pub fn candidates(content: &str) -> Vec<String> {
+    candidates_in(content)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+}
+
+/// The possible rules of a file, each with the languages that its file
+/// names: in the headings above it, or else in the front matter.
+pub fn candidates_in(content: &str) -> Vec<(String, Langs)> {
     let mut out = Vec::new();
+    let mut langs_out: Vec<Langs> = Vec::new();
+    let mut front = Langs::default();
+    // The level and the languages of each heading above the line.
+    let mut headings: Vec<(usize, Langs)> = Vec::new();
+    let current = |headings: &[(usize, Langs)], front: Langs| {
+        headings
+            .iter()
+            .rev()
+            .map(|(_, langs)| *langs)
+            .find(|langs| !langs.is_empty())
+            .unwrap_or(front)
+    };
     let mut paragraph = String::new();
     let mut item: Option<String> = None;
     let mut fence: Option<&str> = None;
@@ -55,9 +86,11 @@ pub fn candidates(content: &str) -> Vec<String> {
             if line.trim() == "---" {
                 break;
             }
+            front = front.with(code::named(line, false));
         }
     }
     for line in lines {
+        langs_out.resize(out.len(), current(&headings, front));
         let trimmed = line.trim();
         if let Some(marker) = fence {
             if trimmed.starts_with(marker) {
@@ -94,6 +127,12 @@ pub fn candidates(content: &str) -> Vec<String> {
             || (text.starts_with('<') && text.ends_with('>'))
         {
             flush(&mut out, &mut paragraph, &mut item);
+            langs_out.resize(out.len(), current(&headings, front));
+            let level = text.bytes().take_while(|&b| b == b'#').count();
+            if level > 0 {
+                headings.retain(|(l, _)| *l < level);
+                headings.push((level, code::named(&text[level..], true)));
+            }
             continue;
         }
         if let Some(rest) = list_item(text) {
@@ -108,7 +147,8 @@ pub fn candidates(content: &str) -> Vec<String> {
         target.push_str(text);
     }
     flush(&mut out, &mut paragraph, &mut item);
-    out
+    langs_out.resize(out.len(), current(&headings, front));
+    out.into_iter().zip(langs_out).collect()
 }
 
 fn flush(out: &mut Vec<String>, paragraph: &mut String, item: &mut Option<String>) {
@@ -229,6 +269,8 @@ struct Text {
     s: String,
     codes: Vec<String>,
     quotes: Vec<String>,
+    /// What the rule tells about its code, for the sentence being read.
+    context: code::ContextCell,
 }
 
 impl Text {
@@ -296,7 +338,12 @@ impl Text {
         // A space before a sign is dropped again.
         let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
         let s = SPACE_BEFORE_SIGN.replace_all(&s, "$1").into_owned();
-        Text { s, codes, quotes }
+        Text {
+            s,
+            codes,
+            quotes,
+            context: Default::default(),
+        }
     }
 
     /// The code span of a word that is only a mark.
@@ -411,6 +458,9 @@ forms! {
     TRAILER = r"(\S+)(?:\s+(?:lines?|trailers?|footers?|tags?))?";
     ATTRIBUTION = r"(?:ai|claude|anthropic)?\s*attribution(?:\s+lines?)?";
     PHRASE = r"(?:(?:the\s+)?(?:phrase|words?|text|sentence|expression)\s+)?(\S+)";
+    IMPORT = r"(?:{NEG}\s+(?:import|importing)\s+(?:anything\s+)?(?:from\s+)?|no\s+imports?\s+(?:of|from)\s+)(.+?)";
+    NOT_PROGRAM = r".+?(?:\s*\(\s*not\s+([^()]+?)\s*\)|,\s*not\s+(.+?))";
+    CODE = r"(?:{NEG}\s+(?:(?:use|using|call|calling|add|adding|write|writing|leave|leaving|introduce|introducing|commit|committing|ship|shipping|keep|keeping|put|putting|rely\s+on|relying\s+on)\s+)?|no\s+)(?:the\s+|an?\s+)?(.+?)";
 }
 
 /// Verbs that start a sentence that tells what to do.
@@ -509,6 +559,8 @@ const IMPERATIVE: &[&str] = &[
     "favour",
     "change",
     "regenerate",
+    "work",
+    "stay",
 ];
 
 /// Words that start a sentence that tells what to do or not to do.
@@ -619,6 +671,16 @@ static BACK_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:it|its|them|this|that|these|those)\b").expect("valid pattern")
 });
 
+/// Tells if a text refers to the rule before it. "This branch" or "this
+/// repo", as in "Work on this branch only", names a place and not the rule.
+fn refers_back(s: &str) -> bool {
+    static PLACE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bthis\s+(?:branch|repo|repository|project|codebase|workspace|machine)\b")
+            .expect("valid pattern")
+    });
+    BACK_REFERENCE.is_match(&PLACE.replace_all(s, ""))
+}
+
 static LEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:(?:important|note|critical|warning|rule|nb|reminder|tip)\s*[:!.\-]+\s*|please,?\s+)+")
         .expect("valid pattern")
@@ -651,13 +713,47 @@ const LONG: usize = 300;
 /// Tells if a rule text can be checked, and how. Each sentence is judged on
 /// its own, so one sentence that a script can check is enough.
 pub fn classify(raw: &str) -> Verdict {
+    classify_in(raw, Langs::default())
+}
+
+/// Tells if a rule text can be checked, with the languages that its file
+/// names, for a rule about code that names none.
+pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
     let text = Text::new(raw);
-    let raw_sentences: Vec<&str> = text.s.split(PART).flat_map(split_sentences).collect();
+    // A language at the start, like "In TypeScript,", and "outside tests"
+    // are not conditions for a rule about code, so they are read apart. The
+    // sentence can then give only a rule about code.
+    let mut code_only = Vec::new();
+    let mut tests = Vec::new();
+    // "No X" in a sentence that describes a named file or class, as in
+    // "`Cart` knows nothing about the page: no `useMemo`", tells a fact.
+    let mut facts = Vec::new();
+    let mut raw_sentences: Vec<String> = Vec::new();
+    for sentence in text.s.split(PART).flat_map(split_sentences) {
+        let fact = describes_code(sentence, &text);
+        for s in clauses(sentence.to_string()) {
+            let s = strip_only(&s);
+            let s = s.as_str();
+            let lead = code::strip_lang_lead(s);
+            let s = lead.unwrap_or(s);
+            let without_tests = code::strip_tests(s);
+            code_only.push(lead.is_some() || without_tests.is_some());
+            tests.push(without_tests.is_some());
+            facts.push(fact && NO_WORD.is_match(s));
+            raw_sentences.push(without_tests.unwrap_or_else(|| s.to_string()));
+        }
+    }
+    let item_langs = code::named(raw, false);
+    let langs = if item_langs.is_empty() {
+        file_langs
+    } else {
+        item_langs
+    };
     let sentences: Vec<&str> = raw_sentences.iter().map(|s| strip_lead(s)).collect();
     let Some(first) = sentences.first() else {
         return Verdict::NotARule;
     };
-    if !sentences.iter().any(|s| is_rule(s)) {
+    if !sentences.iter().any(|s| is_rule(s)) && !facts.contains(&true) {
         return Verdict::NotARule;
     }
     let conditional: Vec<bool> = sentences
@@ -675,28 +771,210 @@ pub fn classify(raw: &str) -> Verdict {
     let limited = sentences
         .iter()
         .zip(&conditional)
-        .any(|(s, &cond)| cond && (!starts_instruction(s) || BACK_REFERENCE.is_match(s)))
+        .any(|(s, &cond)| cond && (!starts_instruction(s) || refers_back(s)))
         || raw_sentences.iter().any(|s| starts_with_place(s));
-    let found = if exception || limited {
-        None
-    } else {
-        (0..sentences.len()).find_map(|i| {
-            if conditional[i] {
+    // Each clause can give a rule. One rule of each type is kept, the first.
+    let mut found: Vec<Suggestion> = Vec::new();
+    if !exception && !limited {
+        let each = (0..sentences.len()).filter_map(|i| {
+            if conditional[i] || facts[i] {
                 return None;
             }
+            text.context.set(code::Context {
+                langs,
+                tests: tests[i],
+            });
             // A rule can be written over two sentences, like "x is
-            // generated. Do not edit it."
-            suggest(sentences[i], &text).or_else(|| {
-                let next = sentences.get(i + 1).filter(|_| !conditional[i + 1])?;
-                suggest(&format!("{} {next}", sentences[i]), &text)
-            })
-        })
-    };
-    match found {
-        Some(suggestion) => Verdict::Check(suggestion),
-        None if text.s.chars().count() > LONG && !starts_instruction(first) => Verdict::NotARule,
-        None => Verdict::Judgment,
+            // generated. Do not edit it." A next sentence that tells what to
+            // do, as in "Edit the schema and run `x`", is not a part of it.
+            let mut found = suggest(sentences[i], &text);
+            if found.is_empty() {
+                if let Some(next) = sentences
+                    .get(i + 1)
+                    .filter(|next| !conditional[i + 1] && !facts[i + 1] && !positive(next))
+                {
+                    found = suggest(&format!("{} {next}", sentences[i]), &text);
+                }
+            }
+            found.retain(|found| {
+                let tests_left_out = found
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| !scope.except_files.is_empty());
+                let fits = !code_only[i] || found.kind == CODE_TEXT;
+                fits && tests_left_out == tests[i]
+            });
+            Some(found)
+        });
+        for suggestion in each.flatten() {
+            if !found.iter().any(|f| f.kind == suggestion.kind) {
+                found.push(suggestion);
+            }
+        }
     }
+    match found.len() {
+        0 if text.s.chars().count() > LONG && !starts_instruction(first) => Verdict::NotARule,
+        0 => Verdict::Judgment,
+        1 => found.pop().map_or(Verdict::Judgment, Verdict::Check),
+        _ => Verdict::Checks(found),
+    }
+}
+
+static NEGATIVE_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:no|never|don't|dont|do\s+not|avoid|(?:you\s+|we\s+)?(?:must|should)\s+(?:not|never))\b")
+        .expect("valid pattern")
+});
+
+static NO_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bno\b").expect("valid pattern"));
+
+/// Tells if a text tells what to do, and not what not to do.
+fn positive(s: &str) -> bool {
+    let s = s.trim();
+    starts_instruction(s) && !NEGATIVE_START.is_match(s)
+}
+
+/// Tells if a sentence describes a named file, class or function, as in
+/// "`Cart` (`src/Cart.tsx`) knows nothing about the page" or "`lib/a.R`
+/// holds old names". Its subject is a code span and its verb tells a fact.
+fn describes_code(sentence: &str, text: &Text) -> bool {
+    static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?i)^(?:the\s+|this\s+|our\s+)?{MARK_OPEN}c([0-9]+){MARK_CLOSE}(?:\s+(?:class|file|module|function|method|component|hook|type|struct|trait|script|helper|service|view|screen|page|package|crate|folder|directory))?(?:\s*\([^()]*\))?(?:\s+(?:class|file|module|function|method|component|hook|type|struct|trait|script|helper|service|view|screen|page|package|crate|folder|directory))?\s+(\S+)"
+        ))
+        .expect("valid pattern")
+    });
+    let Some(caps) = SUBJECT.captures(sentence.trim()) else {
+        return false;
+    };
+    // A program, as in "`npm` is not allowed here", is not described.
+    let code = caps
+        .get(1)
+        .and_then(|n| n.as_str().parse::<usize>().ok())
+        .and_then(|n| text.codes.get(n))
+        .map_or("", String::as_str);
+    if PROGRAMS.contains(&code.split_whitespace().next().unwrap_or_default()) {
+        return false;
+    }
+    let verb = caps.get(2).map_or("", |m| m.as_str()).to_lowercase();
+    let verb = verb.trim_matches(|c: char| !c.is_alphanumeric());
+    COPULAS.contains(&verb)
+        || ["has", "have", "holds", "keeps", "knows", "does", "only"].contains(&verb)
+        || (verb.len() > 3 && verb.ends_with('s') && !verb.ends_with("ss"))
+}
+
+/// A sentence without the part that tells what to use, like "ES modules
+/// only" in "Never use `require()`, ES modules only". This part is not a
+/// condition of the rule.
+fn strip_only(sentence: &str) -> String {
+    static ONLY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|,\s*|;\s*|\s*\()([^,;()]+?)\s+only\s*\)?[.!]?$")
+            .expect("valid pattern")
+    });
+    let Some(caps) = ONLY.captures(sentence) else {
+        return sentence.to_string();
+    };
+    let (Some(all), Some(part)) = (caps.get(0), caps.get(1)) else {
+        return sentence.to_string();
+    };
+    // Only a short name, like "ES modules": "it is for the old app only"
+    // allows what the rule forbids.
+    let words: Vec<String> = part
+        .as_str()
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    const NOT_A_NAME: &[&str] = &[
+        "it", "it's", "they", "this", "that", "is", "are", "was", "be", "for", "in", "on", "at",
+        "when", "if", "with", "to", "by", "from",
+    ];
+    if words.len() > 3 || words.iter().any(|w| NOT_A_NAME.contains(&w.as_str())) {
+        return sentence.to_string();
+    }
+    if all.start() == 0 && starts_instruction(part.as_str()) {
+        // "Use pnpm only" is the rule itself.
+        return part.as_str().to_string();
+    }
+    sentence[..all.start()].to_string()
+}
+
+/// The clauses of a sentence that each forbid something, as in "No `any`,
+/// no `console.log`" or "Strict typing - no `any`". A place at the end, as
+/// in "in code or docs", is for each clause. A condition is only for its
+/// own clause.
+fn clauses(sentence: String) -> Vec<String> {
+    static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[;,]\s*(?:and\s+|but\s+|or\s+)?|\s+-{1,2}\s+|\s*[\x{2014}\x{2013}]\s*")
+            .expect("valid pattern")
+    });
+    static FORBIDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:no|never|don't|do\s+not|avoid)\s").expect("valid pattern")
+    });
+    static AND_THEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\s+and\s+").expect("valid pattern"));
+    static PLACE_END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\s+(?:in|inside|within|across|throughout)\s+[^,;()]+$")
+            .expect("valid pattern")
+    });
+    // "Never" before a participle, as in "never held for a release", tells a
+    // fact. "Run" is also a verb that tells what to do, as in "and never run
+    // `x`".
+    let forbids = |rest: &str| {
+        FORBIDS.is_match(rest)
+            && !(rest.to_lowercase().starts_with("never ")
+                && rest.split_whitespace().nth(1).is_none_or(|verb| {
+                    let verb = verb.to_lowercase();
+                    verb != "run" && !is_base_verb(&verb)
+                }))
+    };
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for m in SEPARATOR.find_iter(&sentence) {
+        let semicolon = m.as_str().starts_with(';');
+        // "No" in brackets is only for the words in these brackets.
+        let before = &sentence[..m.start()];
+        let in_brackets = before.matches('(').count() > before.matches(')').count();
+        if m.start() > start && !in_brackets && (semicolon || forbids(&sentence[m.end()..])) {
+            parts.push(sentence[start..m.start()].to_string());
+            start = m.end();
+        }
+    }
+    // "Do not edit `a.lock` and run `make lock` after a change": what comes
+    // after "and" with a verb that is not negative is what the user wants,
+    // with its own condition.
+    let mut more = Vec::new();
+    let mut from = 0;
+    let rest = sentence[start..].to_string();
+    for m in AND_THEN.find_iter(&rest) {
+        let clause = &rest[from..m.start()];
+        if FORBIDS.is_match(clause.trim_start())
+            && clause.split_whitespace().count() > 2
+            && positive(&rest[m.end()..])
+        {
+            more.push(clause.to_string());
+            from = m.end();
+        }
+    }
+    if from > 0 {
+        parts.extend(more);
+        start += from;
+    }
+    if start == 0 {
+        return vec![sentence];
+    }
+    parts.push(sentence[start..].to_string());
+    let tail = parts
+        .last()
+        .and_then(|last| PLACE_END.find(last).map(|m| last[m.start()..].to_string()));
+    if let Some(tail) = tail.filter(|tail| !CONDITION.is_match(tail)) {
+        let n = parts.len() - 1;
+        for part in &mut parts[..n] {
+            if forbids(part) && !PLACE_END.is_match(part) {
+                part.push_str(&tail);
+            }
+        }
+    }
+    parts
 }
 
 static WHOLE_PROJECT: LazyLock<Regex> = LazyLock::new(|| {
@@ -737,7 +1015,7 @@ fn is_rule(s: &str) -> bool {
     if s.ends_with(':') {
         return false;
     }
-    if starts_instruction(s) || YOU_MUST.is_match(s) || WE_USE.is_match(s) {
+    if starts_instruction(s) || YOU_MUST.is_match(s) || WE_USE.is_match(s) || names_a_choice(s) {
         return true;
     }
     // "When a test fails, open an issue."
@@ -821,9 +1099,9 @@ fn before_reason(s: &str) -> &str {
 }
 
 /// What one form gives: the type, the patterns and what it looks for.
-type Found = (&'static str, Vec<String>, String);
+type Found = (&'static str, Vec<String>, String, Option<CodeScope>);
 
-fn suggest(sentence: &str, text: &Text) -> Option<Suggestion> {
+fn suggest(sentence: &str, text: &Text) -> Vec<Suggestion> {
     let scope = drop_symbol_notes(before_reason(sentence), text);
     let scope = trim_end(&scope);
     // When the whole sentence gives nothing, the text before a comma is
@@ -839,7 +1117,9 @@ fn suggest(sentence: &str, text: &Text) -> Option<Suggestion> {
             .collect::<Vec<_>>(),
     );
     cuts.into_iter()
-        .find_map(|end| suggest_rule(trim_end(&scope[..end]), text))
+        .map(|end| suggest_rule(trim_end(&scope[..end]), text))
+        .find(|found| !found.is_empty())
+        .unwrap_or_default()
 }
 
 /// Tells if a text starts a new clause, with a subject or a verb that tells
@@ -877,12 +1157,14 @@ fn new_clause(s: &str) -> bool {
     SUBJECTS.contains(&first.as_str()) || starts_instruction(s)
 }
 
-fn suggest_rule(scope: &str, text: &Text) -> Option<Suggestion> {
+fn suggest_rule(scope: &str, text: &Text) -> Vec<Suggestion> {
     // These forms hold signs that end a rule elsewhere, so they are read
     // before the rest is cut. "Use x (never y)" is read before the notes in
     // brackets are cut.
     let found = if let Some(caps) = USE_NEVER.captures(scope) {
-        Some((scope, commands_found(&caps[2], true, text)))
+        Some((scope, not_this(&caps[2], scope, text)))
+    } else if let Some(found) = not_program(scope, text) {
+        Some((scope, Some(found)))
     } else if let Some(caps) = GENERATED.captures(scope) {
         Some((scope, generated(&caps, text)))
     } else {
@@ -890,14 +1172,194 @@ fn suggest_rule(scope: &str, text: &Text) -> Option<Suggestion> {
             .captures(scope)
             .map(|caps| (scope, lives_in(&caps[1], text)))
     };
-    let (rule, found) = match found {
-        Some((rule, found)) => (rule, found?),
+    let found: Vec<(String, Found)> = match found {
+        Some((rule, found)) => found.map(|f| (rule.to_string(), f)).into_iter().collect(),
         None => {
-            let rule = trim_end(REST.find(scope).map_or(scope, |m| &scope[..m.start()]));
-            (rule, find(rule, text)?)
+            let scope = &note_before_place(scope);
+            let rule = trim_end(
+                REST.find(scope)
+                    .map_or(scope.as_str(), |m| &scope[..m.start()]),
+            );
+            match find(rule, text) {
+                Some(found) => vec![(rule.to_string(), found)],
+                None => each_part(rule, text),
+            }
         }
     };
-    let (kind, patterns, looks_for) = found;
+    found
+        .into_iter()
+        .map(|(rule, found)| suggestion(&rule, found, text))
+        .collect()
+}
+
+/// A rule with a note in brackets before its place, as in "Do not add `x`
+/// (or `y`) to project files": the place decides the files, so it stays.
+/// A note with "or" adds a part to the list.
+fn note_before_place(scope: &str) -> String {
+    static NOTE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\s*\(\s*(?:(or|nor)\s+)?([^()]*?)\s*\)(\s+(?:in|to|into|inside|within|under|for|from)\s)")
+            .expect("valid pattern")
+    });
+    NOTE.replace(scope, |caps: &regex::Captures| match caps.get(1) {
+        Some(_) => format!(" or {}{}", &caps[2], &caps[3]),
+        None => caps[3].to_string(),
+    })
+    .into_owned()
+}
+
+/// "Bun 1.2 (not npm)" or "pnpm, not yarn": only a known program counts.
+fn not_program(scope: &str, text: &Text) -> Option<Found> {
+    let caps = NOT_PROGRAM.captures(scope)?;
+    let program = caps.get(1).or_else(|| caps.get(2))?;
+    if ABOUT_CODE.is_match(scope) {
+        return import_only(program.as_str(), scope, text);
+    }
+    commands_found(program.as_str(), true, text)
+}
+
+/// Words that tell that a choice is about code, as in "import from `x`,
+/// not `jest`" or "the `vitest` module, not `jest`": what comes after "not"
+/// is then not a command.
+static ABOUT_CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:import(?:s|ed|ing)?|require[sd]?|requiring|extends?|extending|inherit(?:s|ing)?|modules?|packages?|types?|apis?|librar(?:y|ies)|class(?:es)?|sdks?|crates?|dependenc(?:y|ies))\b")
+        .expect("valid pattern")
+});
+
+/// An import of what comes after "not", when the verb is an import and the
+/// language is clear. Any other choice about code needs human judgment.
+fn import_only(list: &str, rule: &str, text: &Text) -> Option<Found> {
+    static IMPORT_VERB: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:import(?:s|ed|ing)?|require[sd]?|requiring)\b")
+            .expect("valid pattern")
+    });
+    if !IMPORT_VERB.is_match(rule) {
+        return None;
+    }
+    code::import_found(list, text)
+}
+
+/// What "use x, not y" forbids: the command y, or the code y.
+fn not_this(list: &str, rule: &str, text: &Text) -> Option<Found> {
+    if ABOUT_CODE.is_match(rule) {
+        return import_only(list, rule, text);
+    }
+    commands_found(list, true, text).or_else(|| code::found(list, text))
+}
+
+/// Tells if a text is a choice like "Bun (not npm)", where what comes after
+/// "not" is a known program or a code span.
+fn names_a_choice(s: &str) -> bool {
+    let Some(caps) = NOT_PROGRAM.captures(s.trim().trim_end_matches(['.', '!'])) else {
+        return false;
+    };
+    let Some(after) = caps.get(1).or_else(|| caps.get(2)) else {
+        return false;
+    };
+    LIST.split(after.as_str()).all(|part| {
+        let first = part.split_whitespace().next().unwrap_or_default();
+        first.starts_with(MARK_OPEN) || PROGRAMS.contains(&first.to_lowercase().as_str())
+    })
+}
+
+/// A rule that forbids a list of things of more than one type, as in "Do
+/// not use `--no-verify` or `@ts-ignore`": one rule for each type, with the
+/// parts of this type. A part that is not clear is left out.
+fn each_part(rule: &str, text: &Text) -> Vec<(String, Found)> {
+    let Some(list) = CODE.captures(rule).and_then(|caps| caps.get(1)) else {
+        return Vec::new();
+    };
+    let prefix = &rule[..list.start()];
+    let list = list.as_str();
+    // "including through `bin/tf`" is a note about the list, not a part.
+    let list = NOTE.find(list).map_or(list, |m| &list[..m.start()]);
+    // "and run `x`" tells what to do: the list of forbidden things ends
+    // there, with the words after it. After "or", "never" is for the new
+    // verb too, and "and never run `x`" says it again.
+    let cut = LIST
+        .find_iter(list)
+        .find(|m| m.start() > 0 && AND.is_match(m.as_str()) && positive(&list[m.end()..]));
+    let list = cut.map_or(list, |m| &list[..m.start()]);
+    let (things, tail) = code::split_tail(list);
+    let parts: Vec<&str> = LIST
+        .split(things.trim())
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 2 && cut.is_none() {
+        return Vec::new();
+    }
+    // The parts of each type, in the order of the text.
+    let mut kinds: Vec<(Vec<String>, Vec<Found>)> = Vec::new();
+    // The verb of the list, as "run" in "run `x` or `y`", is for each part
+    // that has none.
+    let mut verb = "";
+    for part in parts {
+        let part = NEGATIVE_START
+            .find(part)
+            .map_or(part, |m| part[m.end()..].trim_start());
+        let part = if part.starts_with(MARK_OPEN) && !verb.is_empty() {
+            format!("{verb} {part}")
+        } else {
+            if !part.starts_with(MARK_OPEN) {
+                verb = part.split_whitespace().next().unwrap_or_default();
+            }
+            part.to_string()
+        };
+        let Some(found) = find(&format!("{prefix}{part}{tail}"), text) else {
+            continue;
+        };
+        match kinds.iter_mut().find(|(_, list)| list[0].0 == found.0) {
+            Some((names, list)) => {
+                names.push(part);
+                list.push(found);
+            }
+            None => kinds.push((vec![part], vec![found])),
+        }
+    }
+    kinds
+        .into_iter()
+        .filter_map(|(names, list)| {
+            let all = format!("{prefix}{}{tail}", or_list(&names));
+            if list.len() > 1 {
+                // All the parts of a type in one rule, when they fit together.
+                if let Some(merged) = find(&all, text).filter(|merged| merged.0 == list[0].0) {
+                    return Some((all, merged));
+                }
+            }
+            Some((all, merge(list)?))
+        })
+        .collect()
+}
+
+/// The rules of one type in one rule, when none has files: the patterns of
+/// each, and what each looks for after the words that they share, like
+/// "Replies that contain". With files, only the first rule is kept.
+fn merge(list: Vec<Found>) -> Option<Found> {
+    let mut list = list.into_iter();
+    let (kind, mut patterns, mut looks_for, scope) = list.next()?;
+    if scope.is_some() {
+        return Some((kind, patterns, looks_for, scope));
+    }
+    for (_, more, words, _) in list {
+        let shared = looks_for
+            .char_indices()
+            .zip(words.chars())
+            .take_while(|((_, a), b)| a == b)
+            .filter(|((_, a), _)| *a == ' ')
+            .last()
+            .map_or(0, |((at, _), _)| at + 1);
+        looks_for = format!("{looks_for} or {}", &words[shared..]);
+        for pattern in more {
+            if !patterns.contains(&pattern) {
+                patterns.push(pattern);
+            }
+        }
+    }
+    Some((kind, patterns, looks_for, None))
+}
+
+fn suggestion(rule: &str, found: Found, text: &Text) -> Suggestion {
+    let (kind, patterns, looks_for, scope) = found;
     let mut label = text.restore(rule);
     if let Some(first) = label.chars().next() {
         label.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
@@ -905,12 +1367,13 @@ fn suggest_rule(scope: &str, text: &Text) -> Option<Suggestion> {
     if label.chars().count() > MAX_LABEL {
         label = short_label(kind, &patterns, &looks_for);
     }
-    Some(Suggestion {
+    Suggestion {
         kind,
         patterns,
         label,
         looks_for,
-    })
+        scope,
+    }
 }
 
 /// A longer label is cut on a report and on the picture of the report.
@@ -939,6 +1402,22 @@ fn short_label(kind: &str, patterns: &[String], looks_for: &str) -> String {
                 .map(|p| p.strip_suffix("**").unwrap_or(p).to_string())
                 .collect();
             return list("Never edit", paths);
+        }
+        CODE_TEXT if !looks_for.contains(" that add ") => {}
+        CODE_TEXT => {
+            let words = looks_for.rsplit(" that add ").next().unwrap_or_default();
+            let words = ["a ", "an ", "the "]
+                .iter()
+                .find_map(|article| words.strip_prefix(article))
+                .unwrap_or(words);
+            let label = format!("No {words}");
+            if label.chars().count() <= MAX_LABEL {
+                return label;
+            }
+            // The first item names the rule best.
+            let first = words.split(", ").next().unwrap_or(words);
+            let first = first.split(" or ").next().unwrap_or(first);
+            return format!("No {first} and more");
         }
         _ => {}
     }
@@ -1055,9 +1534,12 @@ fn find(rule: &str, text: &Text) -> Option<Found> {
         }
     }
     if let Some(caps) = INSTEAD.captures(rule) {
-        return commands_found(&caps[2], true, text);
+        return not_this(&caps[2], rule, text);
     }
     if let Some(caps) = INSTEAD_FIRST.captures(rule) {
+        if ABOUT_CODE.is_match(rule) {
+            return None;
+        }
         return commands_found(&caps[1], true, text);
     }
     if let Some(caps) = COMMAND.captures(rule) {
@@ -1065,6 +1547,14 @@ fn find(rule: &str, text: &Text) -> Option<Found> {
             .get(1)
             .is_none_or(|verb| verb.as_str().to_lowercase().starts_with("us"));
         if let Some(found) = commands_found(&caps[2], strict, text) {
+            return Some(found);
+        }
+    }
+    if let Some(caps) = IMPORT.captures(rule) {
+        return code::import_found(&caps[1], text);
+    }
+    if let Some(caps) = CODE.captures(rule) {
+        if let Some(found) = code::found(&caps[1], text) {
             return Some(found);
         }
     }
@@ -1088,13 +1578,19 @@ fn find(rule: &str, text: &Text) -> Option<Found> {
             REPLY_TEXT,
             vec![pattern],
             format!("Replies that start with \"{phrase}\""),
+            None,
         ));
     }
     if let Some(caps) = NO_THING.captures(rule) {
         if let Some(found) = thing_found(&caps[1], false, text) {
             return Some(found);
         }
-        if let Some(found) = commands_found(&caps[1], true, text) {
+        // "No Python, Electron or jQuery" is a choice of technology. It
+        // forbids a command only in a code span, or when the rule names the
+        // program to use, as in "Bun for everything, no Node".
+        if let Some(found) = commands_found(&caps[1], true, text)
+            .filter(|found| caps[1].contains(MARK_OPEN) || names_other_program(&found.1, text))
+        {
             return Some(found);
         }
     }
@@ -1111,7 +1607,7 @@ fn find(rule: &str, text: &Text) -> Option<Found> {
     }
     if let Some(caps) = MENTION.captures(rule) {
         let (who, scope) = split_scope(&caps[1]);
-        return with_scope(names(who)?, Some(scope?));
+        return with_scope(names(who)?, Some(scope?), text);
     }
     if let Some(caps) = SUBJECT.captures(rule) {
         let scope = Some(caps[1].to_string());
@@ -1121,7 +1617,7 @@ fn find(rule: &str, text: &Text) -> Option<Found> {
         } else {
             thing(&caps[3], verb == "say", text)?
         };
-        return with_scope(wanted, scope.as_deref());
+        return with_scope(wanted, scope.as_deref(), text);
     }
     None
 }
@@ -1153,7 +1649,7 @@ fn commands(list: &[&str]) -> Found {
 
 fn command_list(list: Vec<String>) -> Found {
     let looks_for = format!("Bash commands that run {}", or_list(&list));
-    (FORBIDDEN_COMMAND, list, looks_for)
+    (FORBIDDEN_COMMAND, list, looks_for, None)
 }
 
 fn or_list(items: &[String]) -> String {
@@ -1287,6 +1783,84 @@ const PROGRAMS: &[&str] = &[
     "nano",
     "less",
     "xargs",
+    // Mobile.
+    "agvtool",
+    "xcrun",
+    "simctl",
+    "fastlane",
+    "adb",
+    "gradlew",
+    "emulator",
+    "eas",
+    "react-native",
+    "xcodegen",
+    "tuist",
+    "carthage",
+    "swiftlint",
+    "swiftformat",
+    "ktlint",
+    "detekt",
+    "bundletool",
+    "plutil",
+    "codesign",
+    // Web.
+    "webpack",
+    "vite",
+    "nuxt",
+    "ng",
+    "nx",
+    "lerna",
+    "rollup",
+    "esbuild",
+    "parcel",
+    "playwright",
+    "cypress",
+    "storybook",
+    "ts-node",
+    "nodemon",
+    "pm2",
+    "wrangler",
+    "supabase",
+    "prisma",
+    "drizzle-kit",
+    "biome",
+    "turbo",
+    // Data.
+    "dbt",
+    "jupyter",
+    "airflow",
+    "spark-submit",
+    "pyspark",
+    "duckdb",
+    "bq",
+    "sqlcmd",
+    "pg_dump",
+    "pg_restore",
+    "mongodump",
+    "mongorestore",
+    "mongo",
+    "alembic",
+    "liquibase",
+    "flyway",
+    // Cloud.
+    "gsutil",
+    "eksctl",
+    "cdk",
+    "pulumi",
+    "ansible",
+    "ansible-playbook",
+    "sls",
+    "minikube",
+    "skaffold",
+    "doctl",
+    "flyctl",
+    "terragrunt",
+    "istioctl",
+    "argocd",
+    "kustomize",
+    "aws-vault",
+    "oc",
+    "kubectx",
 ];
 
 /// Words that can follow a program without a code span, like `npm install`.
@@ -1341,6 +1915,13 @@ static LIST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i),\s*(?:or\s+|and\s+|nor\s+)?|\s+(?:or|and|nor)\s+").expect("valid pattern")
 });
 
+/// A separator of [`LIST`] with "and".
+static AND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\band\b").expect("valid pattern"));
+
+/// A note at the end of a list, as in ", including through `bin/tf`".
+static NOTE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i),?\s+(?:including|even|whether)\b").expect("valid pattern"));
+
 /// Reads a list of commands. With `strict`, each must start with a program
 /// of [`PROGRAMS`]; otherwise a code span is enough, as in "never run `x`".
 fn commands_found(list: &str, strict: bool, text: &Text) -> Option<Found> {
@@ -1379,6 +1960,27 @@ fn commands_found(list: &str, strict: bool, text: &Text) -> Option<Found> {
         found.push(command);
     }
     (!found.is_empty()).then(|| command_list(found))
+}
+
+/// Tells if the rule names a program that is not one of `forbidden`.
+fn names_other_program(forbidden: &[String], text: &Text) -> bool {
+    let program = |command: &str| {
+        command
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_lowercase()
+    };
+    let forbidden: Vec<String> = forbidden.iter().map(|c| program(c)).collect();
+    text.s.split_whitespace().any(|word| {
+        let word = match text.code(word.trim_end_matches(['.', ',', ';', ':', ')'])) {
+            Some(code) => program(code),
+            None => word
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '-')
+                .to_lowercase(),
+        };
+        PROGRAMS.contains(&word.as_str()) && !forbidden.contains(&word)
+    })
 }
 
 fn is_program_name(word: &str) -> bool {
@@ -1422,11 +2024,17 @@ fn files_found(list: &str, folder: bool, text: &Text) -> Option<Found> {
                 && (1..=10).contains(&ext.len())
                 && ext.chars().all(|c| c.is_ascii_alphanumeric())
         });
-        // Without an extension, `src/legacy` could be a file or a folder.
+        // Without an extension, `src/legacy` could be a file or a folder, so
+        // both are protected.
         let clear =
             path.contains('*') || path.ends_with('/') || name.starts_with('.') || has_extension;
         if !clear && !folder {
-            return None;
+            if code.is_none() || !path.contains('/') || path.starts_with('/') {
+                return None;
+            }
+            found.push(path.to_string());
+            found.push(format!("{path}/**"));
+            continue;
         }
         let glob = if folder || path.ends_with('/') {
             if path.contains('*') {
@@ -1443,7 +2051,7 @@ fn files_found(list: &str, folder: bool, text: &Text) -> Option<Found> {
         return None;
     }
     let looks_for = format!("Edits of files that match {}", or_list(&found));
-    Some((PROTECTED_FILES, found, looks_for))
+    Some((PROTECTED_FILES, found, looks_for, None))
 }
 
 /// Forbidden texts with what they are, in words, and the type of rule they
@@ -1452,6 +2060,8 @@ struct Wanted {
     patterns: Vec<String>,
     words: String,
     default_kind: Option<&'static str>,
+    /// Characters like emojis, that a rule can also forbid in code.
+    characters: bool,
 }
 
 const AI_PATTERN: &str = r"(?i)\b(?:ai|claude|anthropic)\b";
@@ -1462,10 +2072,41 @@ fn thing_found(rest: &str, says: bool, text: &Text) -> Option<Found> {
         Regex::new(r"(?i)\s+(?:anywhere|everywhere|ever|at\s+all|whatsoever)$")
             .expect("valid pattern")
     });
+    // "Attribution to Claude" is in a commit.
+    static ATTRIBUTION_TO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:any\s+)?attribution\s+(?:to|for)\s+(?:the\s+)?(.+)$")
+            .expect("valid pattern")
+    });
+    // "Emojis in commit messages or mention Claude": the place is also for
+    // the names.
+    static OR_MENTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\s+(?:or|and|nor)\s+(?:mention|mentioning|reference|referencing)\s+(.+)$")
+            .expect("valid pattern")
+    });
     let rest = ANYWHERE.replace(rest.trim(), "");
+    if let Some(caps) = ATTRIBUTION_TO.captures(&rest) {
+        let (who, scope) = split_scope(&caps[1]);
+        let mut wanted = names(who)?;
+        wanted.default_kind = Some(COMMIT_MESSAGE);
+        return with_scope(wanted, scope, text);
+    }
+    let (rest, also) = match OR_MENTION.captures(&rest) {
+        Some(caps) => {
+            let at = caps.get(0).map_or(rest.len(), |m| m.start());
+            (rest[..at].to_string(), Some(names(&caps[1])?))
+        }
+        None => (rest.into_owned(), None),
+    };
     let (thing_text, scope) = split_scope(&rest);
-    let wanted = thing(thing_text, says, text)?;
-    with_scope(wanted, scope)
+    let mut wanted = thing(thing_text, says, text)?;
+    if let Some(also) = also {
+        // Names are checked only in a commit or a reply.
+        wanted.characters = false;
+        wanted.patterns.extend(also.patterns);
+        wanted.words = format!("{} or {}", wanted.words, also.words);
+        scope?;
+    }
+    with_scope(wanted, scope, text)
 }
 
 fn split_scope(rest: &str) -> (&str, Option<&str>) {
@@ -1482,7 +2123,7 @@ fn split_scope(rest: &str) -> (&str, Option<&str>) {
 /// is text Claude writes in general is enough for a reply check, so that
 /// "in titles, labels or any text you write" counts. Places that are only
 /// code, docs or files cannot be told apart in a reply, so they give none.
-fn with_scope(wanted: Wanted, scope: Option<&str>) -> Option<Found> {
+fn with_scope(wanted: Wanted, scope: Option<&str>, text: &Text) -> Option<Found> {
     static REPLY: LazyLock<Regex> = LazyLock::new(|| {
         form(
             r"(?:(?:your|the|any|all|my|other|every)\s+)*(?:replies|reply|responses?|answers?|output|chat|conversations?|prose|texts?|copy|writing|messages(?:\s+to\s+me)?|explanations?|summaries|anything|everything|everywhere|anywhere)(?:\s+(?:that\s+)?(?:you|claude)\s+(?:write|writes|produce|produces|generate|generates|send|sends|output|outputs))?",
@@ -1502,6 +2143,17 @@ fn with_scope(wanted: Wanted, scope: Option<&str>) -> Option<Found> {
                 REPLY_TEXT
             } else if !places.is_empty() && places.iter().all(|place| COMMIT.is_match(place)) {
                 COMMIT_MESSAGE
+            } else if wanted.characters {
+                // "No emojis in code or docs" is about the edits.
+                let tests = text.context.get().tests;
+                let scope = code::text_places(&places, tests)?;
+                let place = if scope.files == ["*"] {
+                    "files".to_string()
+                } else {
+                    or_list(&scope.files)
+                };
+                let looks_for = format!("Edits of {place} that add {}", wanted.words);
+                return Some((CODE_TEXT, wanted.patterns, looks_for, Some(scope)));
             } else {
                 return None;
             }
@@ -1513,7 +2165,7 @@ fn with_scope(wanted: Wanted, scope: Option<&str>) -> Option<Found> {
         "Replies"
     };
     let looks_for = format!("{place} that contain {}", wanted.words);
-    Some((kind, wanted.patterns, looks_for))
+    Some((kind, wanted.patterns, looks_for, None))
 }
 
 /// A list of characters by name, like "em dashes or en dashes" or "emojis
@@ -1551,6 +2203,7 @@ fn characters(t: &str) -> Option<Wanted> {
         patterns,
         words: or_list(&words),
         default_kind: Some(REPLY_TEXT),
+        characters: true,
     })
 }
 
@@ -1561,6 +2214,7 @@ fn thing(t: &str, says: bool, text: &Text) -> Option<Wanted> {
             patterns,
             words,
             default_kind,
+            characters: false,
         })
     };
     if let Some(found) = characters(t) {
@@ -1579,6 +2233,9 @@ fn thing(t: &str, says: bool, text: &Text) -> Option<Wanted> {
             "the word AI, Claude or Anthropic".to_string(),
             Some(COMMIT_MESSAGE),
         );
+    }
+    if let Some(found) = attribution_list(t, text) {
+        return Some(found);
     }
     if let Some(caps) = TRAILER.captures(t) {
         static NAME: LazyLock<Regex> = LazyLock::new(|| {
@@ -1600,14 +2257,19 @@ fn thing(t: &str, says: bool, text: &Text) -> Option<Wanted> {
     }
     let mut patterns = Vec::new();
     let mut phrases = Vec::new();
+    // A phrase is a rule for replies only after a verb of speech, or after
+    // "the word" or "the phrase". Else only a place of the rule tells it.
+    let mut spoken = true;
     for part in LIST.split(t) {
         let caps = PHRASE.captures(part.trim())?;
         let word = caps.get(1)?.as_str();
+        spoken &= says || caps[0].len() > word.len() || text.quote(word).is_none();
         let phrase = text.quote(word).or_else(|| {
             // A code span is a text to look for only after a verb such as
-            // "say", or when it holds only signs, like `\u{2014}`.
+            // "say", or when it holds only signs that people write in a
+            // text, like `\u{2014}`. Signs like `:=` are code.
             let code = text.code(word)?;
-            (says || !code.chars().any(char::is_alphanumeric)).then_some(code)
+            (says || (!code.chars().any(char::is_alphanumeric) && !code.is_ascii())).then_some(code)
         })?;
         if phrase.is_empty() {
             return None;
@@ -1618,8 +2280,47 @@ fn thing(t: &str, says: bool, text: &Text) -> Option<Wanted> {
     wanted(
         patterns,
         format!("the text {}", or_list(&phrases)),
-        Some(REPLY_TEXT),
+        spoken.then_some(REPLY_TEXT),
     )
+}
+
+/// A list of the ways to credit an AI in a commit, like "Co-authored-by,
+/// Generated by, or any AI attribution".
+fn attribution_list(t: &str, text: &Text) -> Option<Wanted> {
+    static GENERATED: LazyLock<Regex> = LazyLock::new(|| {
+        form(
+            r"generated\s+(?:by|with)(?:\s+(?:claude(?:\s+code)?|ai))?(?:\s+(?:lines?|footers?|notes?|trailers?|tags?|text))?",
+        )
+    });
+    let parts: Vec<&str> = LIST.split(t.trim()).map(str::trim).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut patterns: Vec<&str> = Vec::new();
+    let mut words = Vec::new();
+    for part in parts {
+        let part = part.strip_prefix("any ").unwrap_or(part);
+        let part = text.quote(part).or_else(|| text.code(part)).unwrap_or(part);
+        let (pattern, word) = if CO_AUTHOR.is_match(part) {
+            (r"(?im)^co-authored-by:", "a Co-authored-by line")
+        } else if GENERATED.is_match(part) {
+            (r"(?i)\bgenerated (?:by|with)\b", "Generated by")
+        } else if ATTRIBUTION.is_match(part) || CO_AUTHOR.is_match(&format!("{part} line")) {
+            (AI_PATTERN, "the word AI, Claude or Anthropic")
+        } else {
+            return None;
+        };
+        if !patterns.contains(&pattern) {
+            patterns.push(pattern);
+            words.push(word.to_string());
+        }
+    }
+    Some(Wanted {
+        patterns: patterns.into_iter().map(String::from).collect(),
+        words: or_list(&words),
+        default_kind: Some(COMMIT_MESSAGE),
+        characters: false,
+    })
 }
 
 /// The names of the writer of the text, like AI or Claude. They are checked
@@ -1656,6 +2357,7 @@ fn names(list: &str) -> Option<Wanted> {
         patterns: vec![pattern.to_string()],
         words: words.to_string(),
         default_kind: None,
+        characters: false,
     })
 }
 

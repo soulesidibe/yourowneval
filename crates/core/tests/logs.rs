@@ -188,7 +188,9 @@ fn tool_calls_have_typed_input() {
                 ],
             },
             &ToolInput::NotebookEdit {
-                notebook_path: "/work/app/n.ipynb".into()
+                notebook_path: "/work/app/n.ipynb".into(),
+                new_source: Some("print(1)".into()),
+                cell_type: None,
             },
             &ToolInput::Other,
         ]

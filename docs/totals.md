@@ -29,7 +29,8 @@ its `projects` folder, and their weeks are saved.
 
 The file holds counts, rule ids, model names, weeks, Claude Code versions
 and effort levels. It never holds a text, a path, a project name or a session
-number, and no hash of them.
+number, and no hash of them. For a rule of type `code_text`, a check is one
+edit, and the file never holds the code of the edit.
 
 ```json
 {
@@ -122,7 +123,8 @@ commands = ["npx"]
 ```
 
 The tool adds the `version` to a rule that has none. When you change the
-type, the commands, the files or the forbidden texts of a rule by hand, the
+type, the commands, the files, the forbidden texts, the `except_files` or the
+`where` of a rule by hand, the
 tool gives the rule a new `version`. It sees the change in
 `rule-options.json`, a private copy of the options of each rule in the
 folder of the tool. A new label or a new rule text keeps the version. To

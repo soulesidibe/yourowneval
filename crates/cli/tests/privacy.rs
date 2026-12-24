@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// Each private place and its secret word.
-const SECRETS: [(&str, &str); 12] = [
+const SECRETS: [(&str, &str); 13] = [
     ("folder name", "zebrafolder"),
     ("file name", "quokkafile"),
     ("cwd", "narwhalcwd"),
@@ -20,6 +20,7 @@ const SECRETS: [(&str, &str); 12] = [
     ("reply", "lemurreply"),
     ("commit message", "tapirmessage"),
     ("damaged line", "jackaldamaged"),
+    ("code of an edit", "civetcode"),
 ];
 
 const RULES: &str = r#"[[rule]]
@@ -50,12 +51,21 @@ text = "No animal in replies, wombatrule"
 type = "reply_text"
 forbidden = ["lemur"]
 
+[[rule]]
+id = "no-civet"
+label = "No animal in code"
+text = "No animal in code, wombatrule"
+type = "code_text"
+forbidden = ['\bcivet\w*']
+files = ["*.ts"]
+
 [[judgment]]
 text = "Keep ibexjudgment short."
 "#;
 
 const CLAUDE_MD: &str = "- Never use npx, wombatrule\\n- Do not edit the sources, wombatrule\\n\
     - No animal in commits, wombatrule\\n- No animal in replies, wombatrule\\n\
+    - No animal in code, wombatrule\\n\
     - Keep ibexjudgment short.\\n";
 
 /// A record of session `pangolinsession`, with the fields that every record
@@ -118,6 +128,12 @@ fn log() -> String {
             r#"{"command":"git commit -m \"tapirmessage\""}"#,
         ),
         reply("a4", 4),
+        call(
+            "a6",
+            5,
+            "Edit",
+            r#"{"file_path":"/work/narwhalcwd/app.ts","old_string":"run();","new_string":"run(civetcode);"}"#,
+        ),
         "{\"type\":\"assistant\",\"uuid\":\"a5\",\"text\":\"jackaldamaged\n".to_string(),
     ]
     .concat()
@@ -224,7 +240,7 @@ fn outputs_show_no_private_part() {
     let totals = fs::read_to_string(home.path.join("eval/totals.json")).unwrap();
     assert_private(&["totals.json"], &totals);
     let value: serde_json::Value = serde_json::from_str(&totals).unwrap();
-    for id in ["no-npx", "no-src", "no-tapir", "no-lemur"] {
+    for id in ["no-npx", "no-src", "no-tapir", "no-lemur", "no-civet"] {
         assert_eq!(value["rules"][id]["weeks"][0]["breaks"], 1, "{totals}");
     }
     // Only the totals of the rules and their versions.
@@ -246,6 +262,7 @@ fn outputs_show_no_private_part() {
         "no-src",
         "no-tapir",
         "no-lemur",
+        "no-civet",
     ];
     for key in keys(&value) {
         assert!(
@@ -281,16 +298,18 @@ fn card_of_style(home: &Home, file: &str, style: &[&str]) {
         words = text;
     }
     // Each rule was broken, so the logs were read. A label can be on two
-    // lines.
+    // lines, and some designs have room for four rules of the five.
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    for label in [
+    let labels = [
         "Never use npx",
         "Do not edit the sources",
         "No animal in commits",
         "No animal in replies",
-    ] {
-        assert!(words.contains(label), "{words}");
-    }
+        "No animal in code",
+    ];
+    let shown = labels.iter().filter(|label| words.contains(*label)).count();
+    assert!(shown >= 4, "{words}");
+    assert!(words.contains("No animal in code"), "{words}");
 
     // The PNG holds the pixels and nothing else: no text, time or other
     // metadata chunk.
@@ -322,13 +341,16 @@ fn keys(value: &serde_json::Value) -> Vec<String> {
 }
 
 /// Each way that rules.toml can hold a secret word in a wrong value.
-const WRONG_RULES: [&str; 6] = [
+const WRONG_RULES: [&str; 9] = [
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"protected_files\"\nfiles = [\"/work/ocelotpath/***\"]\n",
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"protected_files\"\nfiles = \"/work/ocelotpath\"\n",
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"commit_message\"\nforbidden = [\"(tapirmessage\"]\n",
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"forbidden_command\"\ncommands = [\"-capybaracommand\"]\n",
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntext = 7\nwombatrule = \"Never wombatrule\"\n",
     "[[judgment]]\ntext = \"Keep ibexjudgment short.\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"code_text\"\nforbidden = [\"(civetcode\"]\nfiles = [\"*.ts\"]\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"code_text\"\nforbidden = [\"civetcode\"]\nfiles = [\"/work/ocelotpath/***\"]\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"code_text\"\nforbidden = [\"civetcode\"]\nfiles = [\"*\"]\nwhere = \"civetcode\"\n",
 ];
 
 #[test]
@@ -380,4 +402,13 @@ fn error_messages_show_no_private_part() {
     fs::write(home.path.join("eval/rules.toml"), RULES).unwrap();
     let args = ["show", "no-tabs", "--days", "36500"];
     assert_private(&args, &home.run(&args));
+}
+
+/// `show` is the one command that prints the code of an edit, so that the
+/// user can see the break. It is not made to be shared.
+#[test]
+fn only_show_prints_the_code_of_an_edit() {
+    let home = Home::new("show-code", Some(RULES));
+    let text = home.run(&["show", "no-civet", "--days", "36500"]);
+    assert!(text.contains("civetcode"), "{text}");
 }

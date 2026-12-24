@@ -84,7 +84,7 @@ fn each_wrong_value_gives_its_line_and_reason() {
         (
             rule("type = \"nope\"\ncommands = [\"npx\"]"),
             4,
-            "The type nope is not known. Use forbidden_command, protected_files, commit_message or reply_text.",
+            "The type nope is not known. Use forbidden_command, protected_files, commit_message, reply_text or code_text.",
         ),
         (
             rule("type = \"protected_files\""),
@@ -130,6 +130,45 @@ fn each_wrong_value_gives_its_line_and_reason() {
             rule("type = \"reply_text\"\nforbidden = [\"x\"]\ntext = \"  \""),
             6,
             "The text is empty.",
+        ),
+        (
+            rule(
+                "type = \"code_text\"\nforbidden = [\"x\"]\nfiles = [\"*\"]\nwhere = \"comments\"",
+            ),
+            7,
+            "The value of where can be code or all.",
+        ),
+        (
+            rule("type = \"code_text\"\nforbidden = [\"x\"]"),
+            1,
+            "A rule of type code_text needs files.",
+        ),
+        (
+            rule("type = \"code_text\"\nfiles = [\"*.ts\"]"),
+            1,
+            "A rule of type code_text needs forbidden.",
+        ),
+        (
+            rule("type = \"code_text\"\nforbidden = [\"(any\"]\nfiles = [\"*.ts\"]"),
+            5,
+            "This regular expression is not valid: unclosed group.",
+        ),
+        (
+            rule(
+                "type = \"code_text\"\nforbidden = [\"x\"]\nfiles = [\"*.ts\"]\nexcept_files = []",
+            ),
+            7,
+            "The list except_files is empty.",
+        ),
+        (
+            rule("type = \"reply_text\"\nforbidden = [\"x\"]\nwhere = \"all\""),
+            6,
+            "A rule of type reply_text cannot have where.",
+        ),
+        (
+            rule("type = \"reply_text\"\nforbidden = [\"x\"]\nexcept_files = [\"a\"]"),
+            6,
+            "A rule of type reply_text cannot have except_files.",
         ),
     ];
     for (text, line, reason) in cases {
@@ -335,6 +374,7 @@ fn written_entries_read_back_the_same() {
         Some("line one\nline two"),
         "reply_text",
         &patterns,
+        None,
     ) + &judgment_toml("never \"guess\"")
         + &declined_toml(&Declined::Id("no-em-dash".to_string()))
         + &declined_toml(&Declined::Text("avoid yarn".to_string()));
@@ -368,6 +408,7 @@ fn append_keeps_the_text_of_the_user_and_creates_the_folder() {
         None,
         "forbidden_command",
         &["npx".to_string()],
+        None,
     );
     append(&folder, &[rule]).unwrap();
     let text = fs::read_to_string(folder.join("rules.toml")).unwrap();
@@ -382,6 +423,7 @@ fn append_keeps_the_text_of_the_user_and_creates_the_folder() {
         None,
         "forbidden_command",
         &["npx".to_string()],
+        None,
     );
     assert!(append(&folder, &[wrong]).is_err());
     assert_eq!(fs::read_to_string(folder.join("rules.toml")).unwrap(), text);
@@ -423,4 +465,82 @@ forbidden = ["npx"]
     assert!(!check("a").same_as(check("c")));
     assert!(!check("c").same_as(check("d")));
     assert_eq!(check("d").kind(), "reply_text");
+}
+
+#[test]
+fn reads_a_rule_of_code_text() {
+    let file = parse(
+        r#"
+[[rule]]
+id = "no-console-log"
+label = "No console.log"
+type = "code_text"
+forbidden = ['\bconsole\.log\b']
+files = ["*.ts", "*.tsx"]
+except_files = ["*.test.ts"]
+
+[[rule]]
+id = "no-emoji"
+label = "No emojis in code"
+type = "code_text"
+forbidden = ['\p{Emoji_Presentation}']
+files = ["*"]
+where = "all"
+"#,
+    )
+    .unwrap();
+    let Check::CodeText(code) = &file.rules[0].check else {
+        panic!("wrong check");
+    };
+    assert!(code.forbidden[0].is_match("console.log(1)"));
+    assert!(code.covers("/work/app/src/a.ts"));
+    assert!(!code.covers("/work/app/src/a.test.ts"));
+    assert!(!code.covers("/work/app/src/a.js"));
+    assert!(!code.everywhere);
+    assert_eq!(file.rules[0].check.kind(), "code_text");
+    let Check::CodeText(emoji) = &file.rules[1].check else {
+        panic!("wrong check");
+    };
+    assert!(emoji.everywhere);
+    assert!(emoji.covers("/work/app/README.md"));
+}
+
+#[test]
+fn the_files_and_the_place_are_part_of_a_code_check() {
+    let rule = |files: &str, place: &str| {
+        let text = format!(
+            "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"code_text\"\nforbidden = [\"x\"]\nfiles = [{files}]\n{place}"
+        );
+        parse(&text).unwrap().rules.remove(0).check
+    };
+    let base = rule("\"*.ts\"", "");
+    assert!(base.same_as(&rule("\"*.ts\"", "where = \"code\"")));
+    assert!(!base.same_as(&rule("\"*.js\"", "")));
+    assert!(!base.same_as(&rule("\"*.ts\"", "where = \"all\"")));
+    assert!(!base.same_as(&rule("\"*.ts\"", "except_files = [\"*.test.ts\"]")));
+}
+
+#[test]
+fn a_written_code_rule_reads_back_the_same() {
+    let scope = CodeScope {
+        files: vec!["*.ts".to_string()],
+        except_files: vec!["*.test.ts".to_string(), "tests/**".to_string()],
+        everywhere: true,
+    };
+    let text = rule_toml(
+        "no-any",
+        "No any",
+        Some("never use `any`"),
+        "code_text",
+        &[r"\bany\b".to_string()],
+        Some(&scope),
+    );
+    let file = parse(&text).unwrap();
+    let Check::CodeText(code) = &file.rules[0].check else {
+        panic!("wrong check: {text}");
+    };
+    assert!(code.everywhere);
+    assert!(code.covers("/work/app/a.ts"));
+    assert!(!code.covers("/work/app/tests/a.ts"));
+    assert_eq!(code.forbidden[0].as_str(), r"\bany\b");
 }

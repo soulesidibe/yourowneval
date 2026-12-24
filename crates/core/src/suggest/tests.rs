@@ -6,6 +6,7 @@ enum Want {
     Files(&'static [&'static str]),
     Commit(&'static [&'static str]),
     Reply(&'static [&'static str]),
+    Code(&'static [&'static str]),
     Judgment,
 }
 
@@ -20,6 +21,8 @@ const ALL_HOOKS: &[&str] = &[
 const FORCE_PUSH: &[&str] = &["git push --force", "git push -f"];
 const EMOJI: &[&str] = &[r"\p{Emoji_Presentation}"];
 const CO_AUTHOR: &[&str] = &[r"(?im)^co-authored-by:"];
+const ANY: &[&str] = &[r"(?:[:<,|&]|\bas)\s*any\b|\bany\s*\[\]"];
+const EM_DASH: &[&str] = &["\u{2014}"];
 const AI: &[&str] = &[r"(?i)\b(?:ai|claude|anthropic)\b"];
 
 const TABLE: &[(&str, Want)] = &[
@@ -159,7 +162,7 @@ const TABLE: &[(&str, Want)] = &[
     ("Never use npm except in CI.", Judgment),
     ("Never use npm (except in CI).", Judgment),
     ("Avoid mocks in tests.", Judgment),
-    ("Never use `any` in TypeScript.", Judgment),
+    ("Never use `any` in TypeScript.", Code(ANY)),
     ("Prefer composition over inheritance.", Judgment),
     ("Prefer pnpm over npm.", Judgment),
     ("Always write tests first.", Judgment),
@@ -186,7 +189,7 @@ const TABLE: &[(&str, Want)] = &[
     ),
     ("Never run `rm -rf` outside the build folder.", Judgment),
     ("Do not write to the database in tests.", Judgment),
-    ("Never use emojis in code.", Judgment),
+    ("Never use emojis in code.", Code(EMOJI)),
     ("Keep replies short.", Judgment),
     ("Never guess, ask me when unsure.", Judgment),
     ("Do not use npm when pnpm is available.", Judgment),
@@ -265,8 +268,8 @@ const LONG_ITEMS: &[(&str, Want)] = &[
         "No emojis in replies, commit messages or code comments.",
         Reply(EMOJI),
     ),
-    ("No em dashes in code, docs or comments.", Judgment),
-    ("Never use emojis in docs and files.", Judgment),
+    ("No em dashes in code, docs or comments.", Code(EM_DASH)),
+    ("Never use emojis in docs and files.", Code(EMOJI)),
     (
         "Do not use em dashes (\u{2014}) or en dashes (\u{2013}) in prose.",
         Reply(&["\u{2014}", "\u{2013}"]),
@@ -373,7 +376,7 @@ const LONG_ITEMS: &[(&str, Want)] = &[
     ),
     (
         "Use TypeScript strict mode. Never use `any`; use `unknown` and narrow it.",
-        Judgment,
+        Code(ANY),
     ),
     ("Never delete a branch that someone else created.", Judgment),
     (
@@ -451,7 +454,10 @@ const LONG_ITEMS: &[(&str, Want)] = &[
         "Never run `npm install`. It is fine in the legacy folder.",
         Judgment,
     ),
-    ("Never use em dashes (the long dash) in code.", Judgment),
+    (
+        "Never use em dashes (the long dash) in code.",
+        Code(EM_DASH),
+    ),
     ("Use `pnpm`, not npm, in `web/`.", Judgment),
     // A title or a label that names a place limits the rule.
     ("In the web app: never use npm.", Judgment),
@@ -468,11 +474,35 @@ const LONG_ITEMS: &[(&str, Want)] = &[
         "Never use em dashes (the long dash) in text.",
         Reply(&["\u{2014}"]),
     ),
+    (
+        "Never hand-edit `api/types_gen.go` or `config/base`.",
+        Files(&["api/types_gen.go", "config/base", "config/base/**"]),
+    ),
+    (
+        "Never edit `dist/`; change the source and run `npm run build`.",
+        Files(&["dist/**"]),
+    ),
+    (
+        "Bun for everything, no Node, no npm scripts.",
+        Command(&["node"]),
+    ),
+    // "And" with a verb that is not negative starts what the user wants.
+    (
+        "Do not edit `a.lock` and run `make lock` after a change.",
+        Files(&["a.lock"]),
+    ),
+    (
+        "Do not touch `db/schema.sql` and run `make migrate` instead.",
+        Files(&["db/schema.sql"]),
+    ),
+    // Signs that people write in a text stay a rule for replies.
+    ("Never use `\u{2014}`.", Reply(&["(?i)\u{2014}"])),
 ];
 
 fn describe(verdict: &Verdict) -> String {
     match verdict {
         Verdict::Check(s) => format!("{} {:?}", s.kind, s.patterns),
+        Verdict::Checks(list) => format!("{} checks", list.len()),
         Verdict::Judgment => "judgment".to_string(),
         Verdict::NotARule => "not a rule".to_string(),
     }
@@ -507,6 +537,7 @@ fn assert_table(table: &[(&str, Want)]) {
             Files(p) => ("protected_files", p),
             Commit(p) => ("commit_message", p),
             Reply(p) => ("reply_text", p),
+            Code(p) => ("code_text", p),
             Judgment => ("", &[]),
         };
         let right = match (&got, want) {
@@ -651,7 +682,14 @@ fn a_label_of_40_characters_or_fewer_stays() {
 fn every_suggestion_is_a_valid_rule() {
     for (text, _) in TABLE.iter().chain(LONG_ITEMS) {
         if let Verdict::Check(s) = classify(text) {
-            let toml = crate::rules::rule_toml("x", &s.label, Some(text), s.kind, &s.patterns);
+            let toml = crate::rules::rule_toml(
+                "x",
+                &s.label,
+                Some(text),
+                s.kind,
+                &s.patterns,
+                s.scope.as_ref(),
+            );
             let parsed = crate::rules::parse(&toml);
             assert!(parsed.is_ok(), "{text:?}: {parsed:?}");
         }

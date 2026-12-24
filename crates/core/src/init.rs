@@ -86,21 +86,25 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
     let mut checkable = false;
     let mut seen = HashSet::new();
     for file in files {
-        for text in suggest::candidates(file) {
+        for (text, langs) in suggest::candidates_in(file) {
             let key = suggest::key(&text);
             if !seen.insert(key.clone()) {
                 continue;
             }
-            match suggest::classify(&text) {
-                Verdict::NotARule => {}
-                Verdict::Judgment if !known.contains(&key) => judgment.push(text),
-                Verdict::Judgment => {}
-                Verdict::Check(suggestion) => {
-                    checkable = true;
+            let suggestions = match suggest::classify_in(&text, langs) {
+                Verdict::NotARule => continue,
+                Verdict::Judgment => {
                     if !known.contains(&key) {
-                        found.push((Some(text), suggestion));
+                        judgment.push(text);
                     }
+                    continue;
                 }
+                Verdict::Check(suggestion) => vec![suggestion],
+                Verdict::Checks(list) => list,
+            };
+            checkable = true;
+            if !known.contains(&key) {
+                found.extend(suggestions.into_iter().map(|s| (Some(text.clone()), s)));
             }
         }
     }
@@ -114,6 +118,7 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
                         patterns: common.patterns.iter().map(|p| p.to_string()).collect(),
                         label: common.label.to_string(),
                         looks_for: common.looks_for.to_string(),
+                        scope: None,
                     },
                 ));
             }
@@ -136,6 +141,7 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
             text.as_deref(),
             suggestion.kind,
             &suggestion.patterns,
+            suggestion.scope.as_ref(),
         );
         // A pattern that the rule file cannot hold, like a wrong glob, makes
         // the rule one that needs human judgment.

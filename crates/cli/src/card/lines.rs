@@ -5,6 +5,8 @@
 use super::*;
 
 const SIDE: f32 = 60.0;
+/// A block beside the page taller than this has room for a larger number.
+pub const TALL: f32 = 250.0;
 const ROW_TOP: f32 = 166.0;
 const ROW_HEIGHT: f32 = 616.0;
 /// The row is shorter when the note on common checks needs a line.
@@ -80,7 +82,11 @@ pub fn layout(card: &Card, page: &Block, others: &[Block], light: bool) -> Vec<I
     for (i, block) in others.iter().enumerate() {
         let top = ROW_TOP + i as f32 * (h + GAP);
         items.push(Item::Open(format!("translate({column} {top})")));
-        items.extend(small(i + 1, block, w, h));
+        if h > TALL {
+            items.extend(tall(i + 1, block, w, h));
+        } else {
+            items.extend(small(i + 1, block, w, h));
+        }
         items.push(Item::Close);
     }
 
@@ -281,6 +287,172 @@ fn sheet(page: &Block, w: f32, h: f32) -> Vec<Item> {
             .line(text),
         ));
     }
+    items
+}
+
+/// A tall block at the origin, read from top to bottom: the label, the
+/// number written by hand with the verdict beside it, and the checks at the
+/// bottom. Text in the middle of a tall block would leave it empty.
+fn tall(i: usize, block: &Block, w: f32, h: f32) -> Vec<Item> {
+    let id = format!("b{i}");
+    let mut items = vec![Item::Block {
+        id: id.clone(),
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+        radius: 26.0,
+        fill: block.color(),
+    }];
+    let (left, right, pad) = (32.0, w - 32.0, 26.0);
+    let room = right - left;
+
+    let detail = block.checks_text();
+    let (detail_size, detail_lines) =
+        fit_lines(&detail, Font::Bricolage500, 26.0, 0.0, room, |_| 2);
+    let detail_height = detail_lines.len() as f32 * 1.2 * detail_size;
+    let common = if block.common {
+        SMALLEST * 1.2 + 4.0
+    } else {
+        0.0
+    };
+    // The label takes the lines left once the number has nearly half the
+    // block, so a long label never makes the number small.
+    let free = h - 2.0 * pad - common - LABEL_GAP - 0.45 * h;
+    let (size, lines) = fit_lines(&block.label, Font::Bricolage800, 34.0, -0.34, room, |s| {
+        ((free / (1.08 * s)) as usize).min(3)
+    });
+
+    let mut top = pad;
+    if block.common {
+        items.push(Item::Text(
+            Text::new(
+                format!("{id}-common"),
+                left,
+                top + Font::Bricolage500.baseline(SMALLEST, 1.2),
+                Font::Bricolage500,
+                SMALLEST,
+            )
+            .line(COMMON),
+        ));
+        top += common;
+    }
+    items.push(Item::Text(
+        Text::new(
+            format!("{id}-label"),
+            left,
+            top + Font::Bricolage800.baseline(size, 1.08),
+            Font::Bricolage800,
+            size,
+        )
+        .lines(lines.clone(), 1.08 * size)
+        .spacing(-0.01 * size),
+    ));
+    let label_bottom = top
+        + lines.len().saturating_sub(1) as f32 * 1.08 * size
+        + Font::Bricolage800.baseline(size, 1.08)
+        + lines
+            .iter()
+            .map(|line| measure(line, Font::Bricolage800, size, -0.01 * size).bottom)
+            .fold(0.0, f32::max);
+
+    let text = count(block);
+    let full = if block.breaks == 0 { 430.0 } else { 500.0 };
+    let angle: f32 = [-5.0, 3.0, 4.0][(i - 1) % 3];
+    let good = "Very good.";
+    let good_extent = measure(good, Font::Reenie, 48.0, 0.0);
+    let good_width = if block.breaks == 0 {
+        good_extent.width()
+    } else {
+        0.0
+    };
+    // How far the ink of the number goes above and below its baseline, once
+    // turned and with its outline.
+    let ink = |size: f32| {
+        let e = measure(&text, Font::Reenie, size, 0.0);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let ys = [
+            (e.left, -e.top),
+            (e.right, -e.top),
+            (e.left, e.bottom),
+            (e.right, e.bottom),
+        ]
+        .map(|(x, y)| x * sin + y * cos);
+        let up = -ys.iter().copied().fold(f32::MAX, f32::min);
+        let down = ys.iter().copied().fold(f32::MIN, f32::max);
+        (up + 4.0, down + 4.0)
+    };
+    // Twice the size of a number in a small block, or less to fit.
+    let fit = |width: f32, height: f32| {
+        let mut size = shrink(&text, Font::Reenie, full, SMALLEST, 0.0, width);
+        while size > SMALLEST && ink(size).0 + ink(size).1 > height {
+            size -= 1.0;
+        }
+        size
+    };
+
+    // The checks go under the number, or at its right when the number is
+    // larger there: a short block has little height under the label, and a
+    // long number needs the whole width.
+    let number_top = label_bottom + LABEL_GAP;
+    let detail_top = h - pad - detail_height;
+    let stacked = fit(room - good_width - 28.0, detail_top - 12.0 - number_top);
+    let side = measure(&detail, Font::Bricolage500, 26.0, 0.0)
+        .width()
+        .max(good_width);
+    let beside = fit(room - side - 28.0, h - pad - number_top);
+    let stacked_wins = stacked >= beside;
+    let (number, baseline, column, detail_size, detail_lines) = if stacked_wins {
+        let (up, down) = ink(stacked);
+        let baseline = (number_top + detail_top - 12.0 + up - down) / 2.0;
+        (stacked, baseline, left, detail_size, detail_lines)
+    } else {
+        let number = beside;
+        let baseline = h - pad - ink(number).1;
+        let column = left + measure(&text, Font::Reenie, number, 0.0).right + 34.0;
+        let (size, lines) = fit_lines(
+            &detail,
+            Font::Bricolage500,
+            26.0,
+            0.0,
+            right - column,
+            |_| 2,
+        );
+        (number, baseline, column, size, lines)
+    };
+    let detail_top = h - pad - detail_lines.len() as f32 * 1.2 * detail_size;
+    items.push(Item::Text(
+        Text::new(format!("{id}-number"), left, baseline, Font::Reenie, number)
+            .line(text.clone())
+            .stroke(7.0)
+            .angle(angle),
+    ));
+    if block.breaks == 0 {
+        // On the baseline of the number, or above the checks when they are
+        // beside it.
+        let (x, y) = if stacked_wins {
+            let right_of_number = measure(&text, Font::Reenie, number, 0.0).right;
+            (left + right_of_number + 28.0, baseline)
+        } else {
+            (column, detail_top - 12.0 - good_extent.bottom)
+        };
+        items.push(Item::Text(
+            Text::new(format!("{id}-good"), x, y, Font::Reenie, 48.0)
+                .line(good)
+                .stroke(0.8)
+                .angle(-4.0),
+        ));
+    }
+    items.push(Item::Text(
+        Text::new(
+            format!("{id}-checks"),
+            column,
+            detail_top + Font::Bricolage500.baseline(detail_size, 1.2),
+            Font::Bricolage500,
+            detail_size,
+        )
+        .lines(detail_lines, 1.2 * detail_size),
+    ));
     items
 }
 

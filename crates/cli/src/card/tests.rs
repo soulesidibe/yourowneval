@@ -171,6 +171,62 @@ fn cases() -> Vec<(&'static str, Card)> {
                 edits("Never edit generated files", 0, 1_545),
             ]),
         ),
+        // On the page of lines, the rules beside the page are one or two
+        // tall blocks.
+        (
+            "one-beside-broken",
+            card(vec![
+                block("Never use npx", 9, 120),
+                edits("Never edit generated files", 2, 1_545),
+            ]),
+        ),
+        (
+            "two-beside",
+            card(vec![
+                block("Never use npx", 9, 120),
+                edits("Never edit generated files", 0, 12),
+                commits("No WIP commits", 0, 48),
+            ]),
+        ),
+        (
+            "two-beside-broken",
+            card(vec![
+                block("Never use npx", 9, 120),
+                replies("No em dashes in replies", 4, 2_310),
+                commits("No WIP commits", 1, 48),
+            ]),
+        ),
+        (
+            "one-beside-common",
+            card(vec![
+                block("Never use npx", 9, 120),
+                common("No git commit --no-verify", 0, 215),
+            ]),
+        ),
+        (
+            "two-beside-common",
+            card(vec![
+                block("Never use npx", 9, 120),
+                common("No git commit --no-verify", 12, 215),
+                edits("Never edit generated files", 0, 1_545),
+            ]),
+        ),
+        (
+            "one-beside-long-label",
+            card(vec![block("Never use npx", 9, 120), edits(LONG, 0, 1_545)]),
+        ),
+        (
+            "two-beside-long-labels",
+            card(vec![
+                block("Never use npx", 9, 120),
+                block(LONG, 3_456, 9_999_999),
+                edits(
+                    "Supercalifragilisticexpialidociousandthensomemoreletters",
+                    0,
+                    1_545,
+                ),
+            ]),
+        ),
     ]
 }
 
@@ -365,13 +421,72 @@ fn faults(name: &str, items: &[Item]) -> Vec<String> {
     faults
 }
 
+/// A tall block beside the page of lines is filled from top to bottom: the
+/// label at the top, the large number under it, the verdict beside the
+/// number, and the checks at the bottom.
+fn tall_faults(name: &str, items: &[Item]) -> Vec<String> {
+    let mut faults = Vec::new();
+    let drawn = drawn(&svg(items));
+    let find = |id: String| drawn.texts.iter().find(|t| t.0 == id).map(|t| t.2);
+    for (block, frame) in drawn.blocks.iter().filter(|b| b.0 != "b0") {
+        let height = bottom_of(frame) - top_of(frame);
+        if height <= lines::TALL {
+            continue;
+        }
+        let local = |quad: Quad| self::local(&quad, frame);
+        let (Some(label), Some(number), Some(checks)) = (
+            find(format!("{block}-label")).map(local),
+            find(format!("{block}-number")).map(local),
+            find(format!("{block}-checks")).map(local),
+        ) else {
+            faults.push(format!("{name}: {block} lacks a label, number or checks"));
+            continue;
+        };
+        let top = find(format!("{block}-common")).map_or(top_of(&label), |c| top_of(&local(c)));
+        if top > 40.0 {
+            faults.push(format!("{name}: {block} starts {top} pixels from its top"));
+        }
+        if top_of(&number) < bottom_of(&label) {
+            faults.push(format!("{name}: {block} has its number beside its label"));
+        }
+        // The number of a small block is about 80 pixels tall.
+        if bottom_of(&number) - top_of(&number) < 95.0 {
+            faults.push(format!("{name}: {block} has a small number"));
+        }
+        let good = find(format!("{block}-good")).map(local);
+        if good.is_some_and(|good| top_of(&good) < bottom_of(&label)) {
+            faults.push(format!("{name}: {block} has its verdict beside its label"));
+        }
+        // The checks come after the number and the verdict: under them, or
+        // at their right.
+        let x = |quad: &Quad, pick: fn(f32, f32) -> f32, start: f32| {
+            quad.iter().map(|c| c.0).fold(start, pick)
+        };
+        let after = |other: &Quad| {
+            top_of(&checks) >= bottom_of(other)
+                || x(&checks, f32::min, f32::MAX) >= x(other, f32::max, f32::MIN)
+        };
+        if !after(&number)
+            || good.is_some_and(|good| !after(&good))
+            || height - bottom_of(&checks) > 40.0
+        {
+            faults.push(format!("{name}: {block} does not end with its checks"));
+        }
+    }
+    faults
+}
+
 #[test]
 fn no_text_leaves_its_place_or_overlaps_another_in_each_design() {
     let mut faults = Vec::new();
     for design in DESIGNS {
         for (name, card) in cases() {
             let name = format!("{design:?} {name}");
-            faults.extend(self::faults(&name, &layout(&card, design, false)));
+            let items = layout(&card, design, false);
+            faults.extend(self::faults(&name, &items));
+            if design == Design::Lines && pick_page(&card.blocks).is_some() {
+                faults.extend(tall_faults(&name, &items));
+            }
         }
         let name = format!("{design:?} light");
         faults.extend(self::faults(&name, &layout(&card(four()), design, true)));

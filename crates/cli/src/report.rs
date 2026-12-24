@@ -239,7 +239,7 @@ impl Line {
             common,
             hook: matches!(
                 result.rule.check,
-                Check::ForbiddenCommand(_) | Check::ProtectedFiles(_)
+                Check::ForbiddenCommand(_) | Check::ProtectedFiles(_) | Check::CodeText(_)
             ),
             main,
             subagents,

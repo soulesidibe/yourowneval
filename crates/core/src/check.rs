@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use regex::Regex;
 
+use crate::code;
 use crate::loaded::Loaded;
 use crate::logs::{Agent, Block, Event, EventKind, IsoWeek, Timestamp, ToolInput};
-use crate::rules::{Check, CommandPattern, FileGlob, Rule};
+use crate::rules::{Check, CodeRule, CommandPattern, FileGlob, Rule};
 use crate::shell;
 
 /// What one rule gave over all the events.
@@ -281,7 +282,7 @@ fn outcomes(check: &Check, block: &Block) -> Vec<Outcome> {
                 ToolInput::Edit { file_path, .. }
                 | ToolInput::Write { file_path, .. }
                 | ToolInput::MultiEdit { file_path, .. } => file_path,
-                ToolInput::NotebookEdit { notebook_path } => notebook_path,
+                ToolInput::NotebookEdit { notebook_path, .. } => notebook_path,
                 ToolInput::Bash { .. } | ToolInput::Other => return Vec::new(),
             };
             let broken = globs.iter().any(|glob: &FileGlob| glob.matches(path));
@@ -303,10 +304,69 @@ fn outcomes(check: &Check, block: &Block) -> Vec<Outcome> {
                 })
                 .collect()
         }
+        (Check::CodeText(rule), Block::ToolCall(call)) => {
+            code_text(rule, &call.input).into_iter().collect()
+        }
         // The whole text counts, code blocks included.
         (Check::ReplyText(forbidden), Block::Text(text)) => vec![first_match(forbidden, text)],
         _ => Vec::new(),
     }
+}
+
+/// What one edit gives for a `code_text` rule: no outcome when it is not a
+/// check. As for `protected_files`, a shell command that writes a file is
+/// never counted.
+fn code_text(rule: &CodeRule, input: &ToolInput) -> Option<Outcome> {
+    // Each part is an old text and its new text, at the same place of the
+    // file. `whole` when the new text is the whole file.
+    let (path, parts, whole): (&str, Vec<(&str, &str)>, bool) = match input {
+        ToolInput::Edit {
+            file_path,
+            old_string,
+            new_string,
+        } => (file_path, vec![(old_string, new_string)], false),
+        ToolInput::MultiEdit { file_path, edits } => (
+            file_path,
+            edits
+                .iter()
+                .map(|e| (e.old_string.as_str(), e.new_string.as_str()))
+                .collect(),
+            false,
+        ),
+        // The old content is not in the log, so each match is new.
+        ToolInput::Write { file_path, content } => (file_path, vec![("", content)], true),
+        // The log has the kind of cell but not the language of the
+        // notebook, so its comments cannot be told apart.
+        ToolInput::NotebookEdit {
+            notebook_path,
+            new_source: Some(source),
+            cell_type: Some(_),
+        } if rule.everywhere => (notebook_path, vec![("", source)], true),
+        _ => return None,
+    };
+    if !rule.covers(path) || parts.iter().all(|(_, new)| new.is_empty()) {
+        return None;
+    }
+    let lang = if rule.everywhere {
+        None
+    } else {
+        Some(code::language(path)?)
+    };
+    let mut added = 0;
+    let mut found = None;
+    for (old, new) in parts {
+        let change = code::change(old, new, lang, whole, &rule.forbidden);
+        if found.is_none() && change.added > 0 {
+            found = change
+                .first
+                .map(|range| Found::within(new, range.start, range.end));
+        }
+        added += change.added;
+    }
+    Some(match found {
+        Some(found) if added > 0 => Outcome::Broken(found),
+        _ => Outcome::Followed,
+    })
 }
 
 fn forbidden_command(patterns: &[CommandPattern], command: &str) -> Outcome {

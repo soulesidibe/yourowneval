@@ -171,6 +171,7 @@ fn decide(
                     proposal.text.as_deref(),
                     proposal.suggestion.kind,
                     &proposal.suggestion.patterns,
+                    proposal.suggestion.scope.as_ref(),
                 ));
             }
             Answer::No => {

@@ -41,13 +41,20 @@ not know.
 | --- | --- | --- |
 | `id` | string | The id of the rule in `rules.toml`. |
 | `label` | string | The short name of the rule, written by the user. |
-| `type` | string | `forbidden_command`, `protected_files`, `commit_message` or `reply_text`. |
+| `type` | string | `forbidden_command`, `protected_files`, `commit_message`, `reply_text` or `code_text`. A check of `code_text` is one edit of a file. The JSON never holds the code of an edit. |
 | `from_rule_file` | boolean | `true` when the rule comes from a rule file such as `CLAUDE.md`. It then counts only when Claude had the rule loaded. `false` for a common check, which counts in every session. |
 | `text` | string | The text of the rule in the rule file. Only with `--with-rule-text`, and only when `from_rule_file` is `true`. |
 | `counts` | array | One object for each model and agent that had a check or a commit message that could not be read, sorted by model, then main agent first. Empty when the rule was never checked. |
 
 Two rules that check the same thing each have their own entry with their
 own counts. The text report shows them once.
+
+For `code_text`, one check is one call of `Edit`, `MultiEdit` or `Write` on a
+file of the rule, and one call has at most one break. An `Edit` or a
+`MultiEdit` breaks the rule only when its new text has more matches than its
+old text, so code that was already in the file is not a break. The log does
+not hold the old content of a file that `Write` replaces, so each match in
+the content of a `Write` is a break: Claude wrote it.
 
 ### A count
 

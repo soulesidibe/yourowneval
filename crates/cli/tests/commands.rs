@@ -406,7 +406,7 @@ fn json_and_markdown_errors_go_to_the_standard_error() {
             &wrong,
             vec![],
             "Cannot use rules.toml. Line 4: The type forbidden is not known. \
-             Use forbidden_command, protected_files, commit_message or reply_text.",
+             Use forbidden_command, protected_files, commit_message, reply_text or code_text.",
         ),
         (
             &file,
@@ -582,8 +582,39 @@ fn show_stops_on_a_wrong_rules_file() {
     assert_eq!(
         stderr(&output),
         "Cannot use rules.toml. Line 4: The type forbidden is not known. \
-         Use forbidden_command, protected_files, commit_message or reply_text.\n"
+         Use forbidden_command, protected_files, commit_message, reply_text or code_text.\n"
     );
+}
+
+#[test]
+fn a_wrong_code_rule_stops_each_command() {
+    let start = "[[rule]]\nid = \"no-any\"\nlabel = \"No any\"\ntype = \"code_text\"\n";
+    for (options, message) in [
+        (
+            "forbidden = ['\\bany\\b']\nfiles = [\"*.ts\"]\nwhere = \"comments\"\n",
+            "Line 7: The value of where can be code or all.",
+        ),
+        (
+            "forbidden = ['\\bany\\b']\n",
+            "Line 1: A rule of type code_text needs files.",
+        ),
+        (
+            "files = [\"*.ts\"]\nforbidden = ['(any']\n",
+            "Line 6: This regular expression is not valid: unclosed group.",
+        ),
+    ] {
+        let home = home_with("wrong-code", &format!("{start}{options}"));
+        for args in [&["report"][..], &["show", "no-any"], &["report", "--json"]] {
+            let output = home.run(args);
+            assert_eq!(output.status.code(), Some(1), "{args:?} {options}");
+            assert_eq!(stdout(&output), "");
+            assert_eq!(
+                stderr(&output),
+                format!("Cannot use rules.toml. {message}\n"),
+                "{args:?}"
+            );
+        }
+    }
 }
 
 #[test]

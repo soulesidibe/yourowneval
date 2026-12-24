@@ -143,6 +143,10 @@ pub enum ToolInput {
     },
     NotebookEdit {
         notebook_path: String,
+        /// The new text of the cell, when the log has it.
+        new_source: Option<String>,
+        /// `code` or `markdown`, when the log has it.
+        cell_type: Option<String>,
     },
     Other,
 }
@@ -886,6 +890,8 @@ fn tool_call(block: RawBlock) -> Option<ToolCall> {
     #[derive(Deserialize)]
     struct NotebookEdit {
         notebook_path: String,
+        new_source: Option<String>,
+        cell_type: Option<String>,
     }
 
     let name = block.name?;
@@ -914,6 +920,8 @@ fn tool_call(block: RawBlock) -> Option<ToolCall> {
                 .ok()
                 .map(|i| ToolInput::NotebookEdit {
                     notebook_path: i.notebook_path,
+                    new_source: i.new_source,
+                    cell_type: i.cell_type,
                 })?
         }
         _ => ToolInput::Other,

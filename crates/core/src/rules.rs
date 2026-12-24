@@ -10,6 +10,19 @@
 //! commands = ["npx"]
 //! ```
 //!
+//! A `code_text` rule looks for forbidden code in the new text of the edits
+//! of some files. `where = "all"` also reads the comments and the strings:
+//!
+//! ```toml
+//! [[rule]]
+//! id = "no-console-log"
+//! label = "No console.log"
+//! type = "code_text"
+//! forbidden = ['\bconsole\.log\b']
+//! files = ["*.ts", "*.tsx"]
+//! except_files = ["*.test.ts"]
+//! ```
+//!
 //! `text` is the exact rule, used to know if it was loaded. A rule with no
 //! `text` is not from a rule file and counts in every session.
 //!
@@ -69,6 +82,35 @@ pub enum Check {
     CommitMessage(Vec<Regex>),
     /// One check is one assistant text.
     ReplyText(Vec<Regex>),
+    /// One check is one edit with `Edit`, `Write`, `MultiEdit` or
+    /// `NotebookEdit` of a file that the rule covers.
+    CodeText(CodeRule),
+}
+
+#[derive(Debug)]
+pub struct CodeRule {
+    pub forbidden: Vec<Regex>,
+    pub files: Vec<FileGlob>,
+    pub except_files: Vec<FileGlob>,
+    /// The whole text counts, with its comments and strings.
+    pub everywhere: bool,
+}
+
+impl CodeRule {
+    /// Whether an edit of the file at `path` is checked.
+    pub fn covers(&self, path: &str) -> bool {
+        self.files.iter().any(|g| g.matches(path))
+            && !self.except_files.iter().any(|g| g.matches(path))
+    }
+}
+
+/// The files and the place of a `code_text` rule, as written in
+/// `rules.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeScope {
+    pub files: Vec<String>,
+    pub except_files: Vec<String>,
+    pub everywhere: bool,
 }
 
 impl Check {
@@ -79,6 +121,7 @@ impl Check {
             Check::ProtectedFiles(_) => "protected_files",
             Check::CommitMessage(_) => "commit_message",
             Check::ReplyText(_) => "reply_text",
+            Check::CodeText(_) => "code_text",
         }
     }
 
@@ -91,20 +134,32 @@ impl Check {
     /// The type and the patterns, sorted, without repeats. Two checks with
     /// the same options look for the same thing.
     pub fn options(&self) -> Vec<String> {
-        std::iter::once(self.kind())
+        std::iter::once(self.kind().to_string())
             .chain(self.patterns())
-            .map(String::from)
             .collect()
     }
 
-    /// The patterns, sorted, without repeats.
-    fn patterns(&self) -> Vec<&str> {
-        let mut patterns: Vec<&str> = match self {
-            Check::ForbiddenCommand(list) => list.iter().map(|p| p.text.as_str()).collect(),
-            Check::ProtectedFiles(list) => list.iter().map(|g| g.pattern.as_str()).collect(),
+    /// The patterns, sorted, without repeats. The files and the place of a
+    /// code check are patterns too, with a prefix.
+    fn patterns(&self) -> Vec<String> {
+        let mut patterns: Vec<String> = match self {
+            Check::ForbiddenCommand(list) => list.iter().map(|p| p.text.clone()).collect(),
+            Check::ProtectedFiles(list) => list.iter().map(|g| g.as_str().to_string()).collect(),
             Check::CommitMessage(list) | Check::ReplyText(list) => {
-                list.iter().map(Regex::as_str).collect()
+                list.iter().map(|r| r.as_str().to_string()).collect()
             }
+            Check::CodeText(code) => code
+                .forbidden
+                .iter()
+                .map(|r| r.as_str().to_string())
+                .chain(code.files.iter().map(|g| format!("files: {}", g.as_str())))
+                .chain(
+                    code.except_files
+                        .iter()
+                        .map(|g| format!("except_files: {}", g.as_str())),
+                )
+                .chain(code.everywhere.then(|| "where: all".to_string()))
+                .collect(),
         };
         patterns.sort_unstable();
         patterns.dedup();
@@ -206,6 +261,10 @@ impl FileGlob {
             pattern,
             anchored: text.starts_with('/'),
         })
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.pattern.as_str()
     }
 
     pub fn matches(&self, path: &str) -> bool {
@@ -325,6 +384,9 @@ struct RawRule {
     commands: Option<Strings>,
     files: Option<Strings>,
     forbidden: Option<Strings>,
+    except_files: Option<Strings>,
+    #[serde(rename = "where")]
+    place: Option<Spanned<String>>,
 }
 
 /// Reads the text of a `rules.toml` file.
@@ -382,27 +444,53 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
         }
 
         let kind = raw.kind.get_ref().as_str();
-        let wanted = match kind {
-            "forbidden_command" => "commands",
-            "protected_files" => "files",
-            "commit_message" | "reply_text" => "forbidden",
+        let wanted: &[&str] = match kind {
+            "forbidden_command" => &["commands"],
+            "protected_files" => &["files"],
+            "commit_message" | "reply_text" => &["forbidden"],
+            "code_text" => &["forbidden", "files"],
             _ => {
                 return Err(invalid(
                     raw.kind.span(),
                     format!(
-                        "The type {kind} is not known. Use forbidden_command, protected_files, commit_message or reply_text."
+                        "The type {kind} is not known. Use forbidden_command, protected_files, commit_message, reply_text or code_text."
                     ),
                 ));
             }
         };
-        let mut list = None;
+        let optional: &[&str] = if kind == "code_text" {
+            &["except_files"]
+        } else {
+            &[]
+        };
+        if let Some(place) = &raw.place {
+            if kind != "code_text" {
+                return Err(invalid(
+                    place.span(),
+                    format!("A rule of type {kind} cannot have where."),
+                ));
+            }
+            if !["code", "all"].contains(&place.get_ref().as_str()) {
+                return Err(invalid(
+                    place.span(),
+                    "The value of where can be code or all.".to_string(),
+                ));
+            }
+        }
+        let mut lists: Vec<(&str, Vec<Spanned<String>>)> = Vec::new();
         for (name, option) in [
             ("commands", raw.commands),
             ("files", raw.files),
             ("forbidden", raw.forbidden),
+            ("except_files", raw.except_files),
         ] {
             match option {
-                Some(option) if name == wanted => list = Some(option),
+                Some(option) if wanted.contains(&name) || optional.contains(&name) => {
+                    if option.get_ref().is_empty() {
+                        return Err(invalid(option.span(), format!("The list {name} is empty.")));
+                    }
+                    lists.push((name, option.into_inner()));
+                }
                 Some(option) => {
                     return Err(invalid(
                         option.span(),
@@ -412,23 +500,34 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
                 None => {}
             }
         }
-        let Some(list) = list else {
+        if let Some(missing) = wanted
+            .iter()
+            .find(|name| !lists.iter().any(|(got, _)| got == *name))
+        {
             return Err(invalid(
                 span,
-                format!("A rule of type {kind} needs {wanted}."),
+                format!("A rule of type {kind} needs {missing}."),
             ));
-        };
-        if list.get_ref().is_empty() {
-            return Err(invalid(list.span(), format!("The list {wanted} is empty.")));
         }
-        let items = list.into_inner();
+        let list = |name: &str| {
+            lists
+                .iter()
+                .find(|(got, _)| *got == name)
+                .map_or(&[][..], |(_, items)| items.as_slice())
+        };
         let check = match kind {
             "forbidden_command" => {
-                Check::ForbiddenCommand(each(text, &items, CommandPattern::new)?)
+                Check::ForbiddenCommand(each(text, list("commands"), CommandPattern::new)?)
             }
-            "protected_files" => Check::ProtectedFiles(each(text, &items, FileGlob::new)?),
-            "commit_message" => Check::CommitMessage(each(text, &items, regex)?),
-            _ => Check::ReplyText(each(text, &items, regex)?),
+            "protected_files" => Check::ProtectedFiles(each(text, list("files"), FileGlob::new)?),
+            "commit_message" => Check::CommitMessage(each(text, list("forbidden"), regex)?),
+            "reply_text" => Check::ReplyText(each(text, list("forbidden"), regex)?),
+            _ => Check::CodeText(CodeRule {
+                forbidden: each(text, list("forbidden"), regex)?,
+                files: each(text, list("files"), FileGlob::new)?,
+                except_files: each(text, list("except_files"), FileGlob::new)?,
+                everywhere: raw.place.as_ref().is_some_and(|p| p.get_ref() == "all"),
+            }),
         };
         rules.push(Rule {
             id: id.clone(),
@@ -480,11 +579,16 @@ pub fn rule_toml(
     text: Option<&str>,
     kind: &str,
     patterns: &[String],
+    scope: Option<&CodeScope>,
 ) -> String {
     let list = match kind {
         "forbidden_command" => "commands",
         "protected_files" => "files",
         _ => "forbidden",
+    };
+    let strings = |items: &[String]| {
+        let items: Vec<String> = items.iter().map(|p| toml_string(p)).collect();
+        format!("[{}]", items.join(", "))
     };
     let mut out = format!(
         "[[rule]]\nid = {}\nlabel = {}\n",
@@ -494,12 +598,23 @@ pub fn rule_toml(
     if let Some(text) = text {
         out.push_str(&format!("text = {}\n", toml_string(text)));
     }
-    let items: Vec<String> = patterns.iter().map(|p| toml_string(p)).collect();
     out.push_str(&format!(
-        "type = {}\n{list} = [{}]\n",
+        "type = {}\n{list} = {}\n",
         toml_string(kind),
-        items.join(", ")
+        strings(patterns)
     ));
+    if let Some(scope) = scope {
+        out.push_str(&format!("files = {}\n", strings(&scope.files)));
+        if !scope.except_files.is_empty() {
+            out.push_str(&format!(
+                "except_files = {}\n",
+                strings(&scope.except_files)
+            ));
+        }
+        if scope.everywhere {
+            out.push_str("where = \"all\"\n");
+        }
+    }
     out
 }
 
