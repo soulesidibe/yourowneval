@@ -9,19 +9,29 @@ rules of your `CLAUDE.md` Claude followed and which it broke.
 
 ## Try it
 
-Build it from the source with Rust 1.87 or newer. In the folder of the
-source:
+On macOS and Linux:
 
 ```sh
-cargo build --release --locked
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/soulesidibe/yourowneval/releases/latest/download/yourowneval-installer.sh | sh
 ```
 
-The program is `target/release/yourowneval`. Copy it to a folder in your
-`PATH`.
+On Windows, in PowerShell:
 
-<!-- install -->
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/soulesidibe/yourowneval/releases/latest/download/yourowneval-installer.ps1 | iex"
+```
 
-Find the rules that can be checked, then see the report:
+With Homebrew:
+
+```sh
+brew install soulesidibe/tap/yourowneval
+```
+
+You can also [build it from the source](#build-from-the-source). To update
+the tool, run the same install command again. With Homebrew, run
+`brew upgrade yourowneval`.
+
+Open a new terminal. Find the rules that can be checked, then see the report:
 
 ```sh
 yourowneval init
@@ -203,7 +213,37 @@ cargo test --locked --test network
 
 ## Remove it
 
-Delete the program, then the folder of the tool:
+First remove the program, in the way that you installed it.
+
+**With the script, on macOS or Linux.** The script can add a line to your
+shell files, so that your terminal finds the program. Look for this line:
+
+```sh
+grep -s "yourowneval/env.sh" ~/.profile ~/.bashrc ~/.bash_profile ~/.bash_login ~/.zshrc ~/.zshenv
+```
+
+Delete the line from each file in the result. Then delete the files of the
+script:
+
+```sh
+rm -f ~/.local/bin/yourowneval ~/.config/fish/conf.d/yourowneval.env.fish
+rm -rf ~/.config/yourowneval
+```
+
+**With the script, on Windows.** In PowerShell:
+
+```powershell
+Remove-Item "$HOME\.local\bin\yourowneval.exe"
+Remove-Item -Recurse "$env:LOCALAPPDATA\yourowneval" -ErrorAction SilentlyContinue
+```
+
+The script also adds the folder `.local\bin` to your `Path`. Remove it from
+your `Path` if no other program uses this folder.
+
+**With Homebrew.** Run `brew uninstall yourowneval`.
+
+Then delete the folder of the tool. It holds your rules and your weekly
+counts:
 
 ```sh
 rm -r ~/.yourowneval
@@ -221,7 +261,8 @@ cargo build --release --locked
 cargo test --workspace --locked
 ```
 
-The program is `target/release/yourowneval`.
+The program is `target/release/yourowneval`. Copy it to a folder in your
+`PATH`. To remove it, delete this copy.
 
 ## License
 
