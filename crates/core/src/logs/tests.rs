@@ -31,6 +31,38 @@ fn timestamp_handles_leap_days() {
     assert_eq!(time("2027-02-29T00:00:00Z"), None);
 }
 
+fn week(text: &str) -> String {
+    Timestamp::parse(text).unwrap().iso_week().to_string()
+}
+
+#[test]
+fn iso_week_is_counted_in_utc() {
+    assert_eq!(week("2026-12-24T12:00:00Z"), "2026-W52");
+    assert_eq!(week("2026-12-21T00:00:00Z"), "2026-W52");
+    assert_eq!(week("2026-12-20T23:59:59Z"), "2026-W51");
+    // Monday 00:30 at UTC+1 is still Sunday in UTC.
+    assert_eq!(week("2026-12-21T00:30:00+01:00"), "2026-W51");
+}
+
+#[test]
+fn iso_week_crosses_the_year() {
+    assert_eq!(week("2026-12-31T00:00:00Z"), "2026-W53");
+    assert_eq!(week("2027-01-01T00:00:00Z"), "2026-W53");
+    assert_eq!(week("2027-01-04T00:00:00Z"), "2027-W01");
+    assert_eq!(week("2024-12-30T00:00:00Z"), "2025-W01");
+    assert_eq!(week("2021-01-03T00:00:00Z"), "2020-W53");
+    assert_eq!(week("1970-01-01T00:00:00Z"), "1970-W01");
+}
+
+#[test]
+fn timestamp_is_shown_in_utc() {
+    let shown = Timestamp::parse("2026-12-01T11:30:05.250+01:00")
+        .unwrap()
+        .to_string();
+    assert_eq!(shown, "2026-12-01 10:30:05 UTC");
+    assert_eq!(Timestamp(-1).to_string(), "1969-12-31 23:59:59 UTC");
+}
+
 #[test]
 fn timestamp_rejects_bad_text() {
     for text in [

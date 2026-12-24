@@ -9,3 +9,5 @@ license.workspace = true
 [dependencies]
 # Reads the command line arguments and writes the help and version text.
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# The logic of the tool.
+yourowneval_core = { version = "0.1.0", path = "../core" }

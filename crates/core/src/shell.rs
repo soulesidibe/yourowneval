@@ -16,6 +16,12 @@ pub struct Command {
     pub words: Vec<String>,
     /// Text of the heredocs of the command.
     pub heredoc: Option<String>,
+    /// Targets of the output redirections `>`, `>>`, `>|`, `&>` and `&>>`,
+    /// in the order of the text.
+    pub writes: Vec<String>,
+    /// One value for each word: the word holds an expansion, such as `$HOME`
+    /// or `$(date)`, so its real value is not known.
+    pub expanded: Vec<bool>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -53,6 +59,7 @@ struct Word {
     plain: bool,
     /// Starts with `NAME=` or `NAME+=` outside quotes.
     assign: bool,
+    expanded: bool,
 }
 
 struct Heredoc {
@@ -231,6 +238,7 @@ impl Parser {
         self.next_id += 1;
         let slot = self.commands.len();
         let mut words: Vec<Word> = Vec::new();
+        let mut writes: Vec<String> = Vec::new();
         // After `for` and `select`, the words are a list of values.
         let mut skip_words = false;
         // After `function`, the next word is a name.
@@ -240,8 +248,8 @@ impl Parser {
             match c {
                 '\n' | ';' | '|' | ')' => break,
                 '&' if self.peek_at(1) != Some('>') => break,
-                '&' => self.redirect(id),
-                '<' | '>' if self.peek_at(1) != Some('(') => self.redirect(id),
+                '&' => writes.extend(self.redirect(id)),
+                '<' | '>' if self.peek_at(1) != Some('(') => writes.extend(self.redirect(id)),
                 '(' if self.peek_at(1) == Some('(') && (first || skip_words) => {
                     self.raw_balanced();
                 }
@@ -300,7 +308,7 @@ impl Parser {
                 }
             }
         }
-        self.finish(slot, id, words);
+        self.finish(slot, id, words, writes);
     }
 
     fn next_after_blanks(&self, mut offset: usize) -> Option<char> {
@@ -310,7 +318,7 @@ impl Parser {
         self.peek_at(offset)
     }
 
-    fn finish(&mut self, slot: usize, id: usize, words: Vec<Word>) {
+    fn finish(&mut self, slot: usize, id: usize, words: Vec<Word>, writes: Vec<String>) {
         let mut heredoc = None;
         self.orphans.retain(|(owner, body)| {
             if *owner == id {
@@ -322,9 +330,21 @@ impl Parser {
         if start >= words.len() {
             return;
         }
-        let words: Vec<String> = words.into_iter().skip(start).map(|w| w.text).collect();
+        let (words, expanded): (Vec<String>, Vec<bool>) = words
+            .into_iter()
+            .skip(start)
+            .map(|w| (w.text, w.expanded))
+            .unzip();
         let script = shell_script(&words).map(str::to_owned);
-        self.commands.insert(slot, Command { words, heredoc });
+        self.commands.insert(
+            slot,
+            Command {
+                words,
+                heredoc,
+                writes,
+                expanded,
+            },
+        );
         self.ids.insert(slot, id);
         if let Some(script) = script {
             self.sub_parse(&script);
@@ -430,34 +450,41 @@ impl Parser {
         }
     }
 
-    fn redirect(&mut self, owner: usize) {
+    /// Reads one redirection, and gives its target when it sends the output
+    /// to a file.
+    fn redirect(&mut self, owner: usize) -> Option<String> {
         const OPERATORS: [&str; 12] = [
             "<<<", "<<-", "<<", "<>", "<&", "<", "&>>", "&>", ">>", ">&", ">|", ">",
         ];
         let Some(op) = OPERATORS.into_iter().find(|op| self.starts_with(op)) else {
             self.partial = true;
             self.pos += 1;
-            return;
+            return None;
         };
         self.pos += op.len();
         match self.skip_blanks() {
             None | Some('\n' | ';' | '|' | '&' | ')' | '(') => {
                 self.partial = true;
-                return;
+                return None;
             }
             Some('<' | '>') if self.peek_at(1) != Some('(') => {
                 self.partial = true;
-                return;
+                return None;
             }
             _ => {}
         }
         let target = self.word();
-        if op == "<<" || op == "<<-" {
-            self.pending.push(Heredoc {
-                owner,
-                delimiter: target.text,
-                strip_tabs: op == "<<-",
-            });
+        match op {
+            "<<" | "<<-" => {
+                self.pending.push(Heredoc {
+                    owner,
+                    delimiter: target.text,
+                    strip_tabs: op == "<<-",
+                });
+                None
+            }
+            ">" | ">>" | ">|" | "&>" | "&>>" => Some(target.text),
+            _ => None,
         }
     }
 
@@ -465,6 +492,7 @@ impl Parser {
         let mut text = String::new();
         let mut plain = true;
         let mut assign = false;
+        let mut expanded = false;
         // The text so far can be a variable name.
         let mut name = true;
         while let Some(c) = self.peek() {
@@ -472,9 +500,11 @@ impl Parser {
                 ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | ')' => break,
                 '<' | '>' if text.is_empty() && plain && self.peek_at(1) == Some('(') => {
                     self.pos += 1;
-                    let value = self.substitution();
+                    // The value is a path such as `/dev/fd/63`.
+                    let (value, _) = self.substitution();
                     text.push_str(&value);
                     plain = false;
+                    expanded = true;
                 }
                 '<' | '>' => break,
                 '(' if assign && text.ends_with('=') => {
@@ -490,7 +520,7 @@ impl Parser {
                 }
                 '"' => {
                     self.pos += 1;
-                    self.double_quoted(&mut text);
+                    expanded |= self.double_quoted(&mut text);
                     plain = false;
                 }
                 '\\' => {
@@ -506,7 +536,7 @@ impl Parser {
                     }
                 }
                 '$' => {
-                    self.dollar(&mut text, false);
+                    expanded |= self.dollar(&mut text, false);
                     plain = false;
                 }
                 '`' => {
@@ -514,6 +544,7 @@ impl Parser {
                     let value = self.backtick(false);
                     text.push_str(&value);
                     plain = false;
+                    expanded = true;
                 }
                 '=' if name && !assign && !text.is_empty() => {
                     assign = true;
@@ -541,6 +572,7 @@ impl Parser {
             text,
             plain,
             assign,
+            expanded,
         }
     }
 
@@ -598,16 +630,19 @@ impl Parser {
         }
     }
 
-    fn double_quoted(&mut self, text: &mut String) {
+    /// Reads `"..."` after the opening quote, and tells whether it holds an
+    /// expansion.
+    fn double_quoted(&mut self, text: &mut String) -> bool {
+        let mut expanded = false;
         loop {
             match self.peek() {
                 None => {
                     self.partial = true;
-                    return;
+                    return expanded;
                 }
                 Some('"') => {
                     self.pos += 1;
-                    return;
+                    return expanded;
                 }
                 Some('\\') => match self.peek_at(1) {
                     Some('\n') => self.pos += 2,
@@ -620,11 +655,12 @@ impl Parser {
                         self.pos += 1;
                     }
                 },
-                Some('$') => self.dollar(text, true),
+                Some('$') => expanded |= self.dollar(text, true),
                 Some('`') => {
                     self.pos += 1;
                     let value = self.backtick(true);
                     text.push_str(&value);
+                    expanded = true;
                 }
                 Some(c) => {
                     text.push(c);
@@ -634,51 +670,61 @@ impl Parser {
         }
     }
 
-    fn dollar(&mut self, text: &mut String, quoted: bool) {
+    /// Reads what starts with `$`, and tells whether it is an expansion.
+    fn dollar(&mut self, text: &mut String, quoted: bool) -> bool {
         match self.peek_at(1) {
             Some('(') if self.peek_at(2) == Some('(') => {
                 self.pos += 1;
                 text.push('$');
                 let value = self.raw_balanced();
                 text.push_str(&value);
+                true
             }
             Some('(') => {
                 self.pos += 1;
-                let value = self.substitution();
+                let (value, expanded) = self.substitution();
                 text.push_str(&value);
+                expanded
             }
             Some('{') => {
                 self.pos += 1;
                 text.push('$');
                 let value = self.raw_balanced();
                 text.push_str(&value);
+                true
             }
             Some('\'') if !quoted => {
                 self.pos += 2;
                 self.ansi_quoted(text);
+                false
             }
             // `$"..."`: the caller reads the double quotes next.
-            Some('"') if !quoted => self.pos += 1,
-            _ => {
+            Some('"') if !quoted => {
+                self.pos += 1;
+                false
+            }
+            next => {
                 text.push('$');
                 self.pos += 1;
+                // The name of the variable is read next as plain text.
+                next.is_some_and(|c| c.is_ascii_alphanumeric() || "_@*#?$!-".contains(c))
             }
         }
     }
 
     /// Reads `$( ... )`, `<( ... )` or `>( ... )` from the `(`, and gives the
-    /// value of the word.
-    fn substitution(&mut self) -> String {
+    /// value of the word and whether this value is not known.
+    fn substitution(&mut self) -> (String, bool) {
         let start = self.pos - 1;
         let first = self.commands.len();
         self.group(End::Paren);
         // Claude writes commit messages as `"$(cat <<'EOF' ... EOF)"`.
         if self.commands.len() == first + 1 && self.commands[first].words == ["cat"] {
             if let Some(body) = &self.commands[first].heredoc {
-                return body.trim_end_matches('\n').to_string();
+                return (body.trim_end_matches('\n').to_string(), false);
             }
         }
-        self.chars[start..self.pos].iter().collect()
+        (self.chars[start..self.pos].iter().collect(), true)
     }
 
     /// Reads a backtick substitution after the opening backtick, gives its
@@ -818,6 +864,32 @@ fn skip_options(words: &[Word], mut i: usize, with_value: &str) -> usize {
         i += if value_next { 2 } else { 1 };
     }
     i
+}
+
+/// Gives the index of the subcommand of a `git` command, after the options
+/// of git itself, like `git -C ../web push`. `None` when the program is not
+/// git. The index can be past the end when there is no subcommand.
+pub fn git_subcommand(words: &[String]) -> Option<usize> {
+    if words.first()?.rsplit('/').next() != Some("git") {
+        return None;
+    }
+    let mut i = 1;
+    while let Some(word) = words.get(i).filter(|w| w.starts_with('-')) {
+        // The options that take the next word as their value. `--exec-path`
+        // takes one only with `=`, and the form with `=` is a single word.
+        let value_next = matches!(
+            word.as_str(),
+            "-C" | "-c"
+                | "--git-dir"
+                | "--work-tree"
+                | "--namespace"
+                | "--super-prefix"
+                | "--config-env"
+                | "--attr-source"
+        );
+        i += if value_next { 2 } else { 1 };
+    }
+    Some(i)
 }
 
 /// Gives the command string of `bash -c`, `sh -c` or `zsh -c`.

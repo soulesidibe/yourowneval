@@ -7,8 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Matches the paths of protected files.
+glob = "0.3.4"
 # Finds the type of a log line without parsing the line.
 memchr = "2.8.4"
+# Matches the forbidden text of commit messages and replies.
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode", "perf"] }
 # Reads the JSON lines of the logs into typed values.
 serde = { version = "1.0.230", default-features = false, features = ["derive"] }
 serde_json = "1.0.157"
+# Reads rules.toml, with the line of each value for the error messages.
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }

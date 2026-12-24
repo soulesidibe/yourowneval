@@ -4,6 +4,23 @@ fn cmd(words: &[&str]) -> Command {
     Command {
         words: words.iter().map(|w| w.to_string()).collect(),
         heredoc: None,
+        writes: Vec::new(),
+        expanded: vec![false; words.len()],
+    }
+}
+
+/// Marks the words at `indices` as holding an expansion.
+fn expanding(mut command: Command, indices: &[usize]) -> Command {
+    for &i in indices {
+        command.expanded[i] = true;
+    }
+    command
+}
+
+fn writing(command: Command, files: &[&str]) -> Command {
+    Command {
+        writes: files.iter().map(|f| f.to_string()).collect(),
+        ..command
     }
 }
 
@@ -56,6 +73,20 @@ fn table() -> Vec<(&'static str, Vec<Command>, bool)> {
         ),
         ("echo 'it'\\''s'", vec![cmd(&["echo", "it's"])], false),
         ("echo $'a\\tb'", vec![cmd(&["echo", "a\tb"])], false),
+        // Expansions: only these words have a value that is not known.
+        (
+            "git commit -m \"$MSG\"",
+            vec![expanding(cmd(&["git", "commit", "-m", "$MSG"]), &[3])],
+            false,
+        ),
+        (
+            "echo $1 '$HOME' \"costs $ 5\" a$",
+            vec![expanding(
+                cmd(&["echo", "$1", "$HOME", "costs $ 5", "a$"]),
+                &[1],
+            )],
+            false,
+        ),
         ("echo \"a\\nb\"", vec![cmd(&["echo", "a\\nb"])], false),
         ("echo \"\"", vec![cmd(&["echo", ""])], false),
         ("grep npx file", vec![cmd(&["grep", "npx", "file"])], false),
@@ -78,7 +109,10 @@ fn table() -> Vec<(&'static str, Vec<Command>, bool)> {
         ),
         (
             "cat <<'EOF' > /work/f.txt\n$(npx x)\nEOF\nls",
-            vec![doc(&["cat"], "$(npx x)\n"), cmd(&["ls"])],
+            vec![
+                writing(doc(&["cat"], "$(npx x)\n"), &["/work/f.txt"]),
+                cmd(&["ls"]),
+            ],
             false,
         ),
         (
@@ -119,12 +153,18 @@ fn table() -> Vec<(&'static str, Vec<Command>, bool)> {
         ("(npx x)", vec![cmd(&["npx", "x"])], false),
         (
             "echo $(npx x)",
-            vec![cmd(&["echo", "$(npx x)"]), cmd(&["npx", "x"])],
+            vec![
+                expanding(cmd(&["echo", "$(npx x)"]), &[1]),
+                cmd(&["npx", "x"]),
+            ],
             false,
         ),
         (
             "echo `npx x`",
-            vec![cmd(&["echo", "`npx x`"]), cmd(&["npx", "x"])],
+            vec![
+                expanding(cmd(&["echo", "`npx x`"]), &[1]),
+                cmd(&["npx", "x"]),
+            ],
             false,
         ),
         ("{ a; b; }", vec![cmd(&["a"]), cmd(&["b"])], false),
@@ -139,37 +179,47 @@ fn table() -> Vec<(&'static str, Vec<Command>, bool)> {
         ),
         (
             "echo \"$(date +%s)\"",
-            vec![cmd(&["echo", "$(date +%s)"]), cmd(&["date", "+%s"])],
+            vec![
+                expanding(cmd(&["echo", "$(date +%s)"]), &[1]),
+                cmd(&["date", "+%s"]),
+            ],
             false,
         ),
         ("a=$(npx x)", vec![cmd(&["npx", "x"])], false),
         (
             "diff <(ls a) <(ls b)",
             vec![
-                cmd(&["diff", "<(ls a)", "<(ls b)"]),
+                expanding(cmd(&["diff", "<(ls a)", "<(ls b)"]), &[1, 2]),
                 cmd(&["ls", "a"]),
                 cmd(&["ls", "b"]),
             ],
             false,
         ),
-        ("echo $((1 + 2))", vec![cmd(&["echo", "$((1 + 2))"])], false),
+        (
+            "echo $((1 + 2))",
+            vec![expanding(cmd(&["echo", "$((1 + 2))"]), &[1])],
+            false,
+        ),
         (
             "echo ${HOME:-/home/me}",
-            vec![cmd(&["echo", "${HOME:-/home/me}"])],
+            vec![expanding(cmd(&["echo", "${HOME:-/home/me}"]), &[1])],
             false,
         ),
         (
             "echo $(echo $(npx x))",
             vec![
-                cmd(&["echo", "$(echo $(npx x))"]),
-                cmd(&["echo", "$(npx x)"]),
+                expanding(cmd(&["echo", "$(echo $(npx x))"]), &[1]),
+                expanding(cmd(&["echo", "$(npx x)"]), &[1]),
                 cmd(&["npx", "x"]),
             ],
             false,
         ),
         (
             "echo \"`echo \\\"a\\\"`\"",
-            vec![cmd(&["echo", "`echo \\\"a\\\"`"]), cmd(&["echo", "a"])],
+            vec![
+                expanding(cmd(&["echo", "`echo \\\"a\\\"`"]), &[1]),
+                cmd(&["echo", "a"]),
+            ],
             false,
         ),
         // Assignments and wrappers.
@@ -247,12 +297,12 @@ fn table() -> Vec<(&'static str, Vec<Command>, bool)> {
         ),
         (
             "for f in *.rs; do rustfmt $f; done",
-            vec![cmd(&["rustfmt", "$f"])],
+            vec![expanding(cmd(&["rustfmt", "$f"]), &[1])],
             false,
         ),
         (
             "while read l; do echo $l; done < list.txt",
-            vec![cmd(&["read", "l"]), cmd(&["echo", "$l"])],
+            vec![cmd(&["read", "l"]), expanding(cmd(&["echo", "$l"]), &[1])],
             false,
         ),
         (
@@ -274,7 +324,7 @@ fn table() -> Vec<(&'static str, Vec<Command>, bool)> {
         ("function f { npx x; }", vec![cmd(&["npx", "x"])], false),
         (
             "for ((i=0; i<3; i++)); do echo $i; done",
-            vec![cmd(&["echo", "$i"])],
+            vec![expanding(cmd(&["echo", "$i"]), &[1])],
             false,
         ),
         ("! npx x", vec![cmd(&["npx", "x"])], false),
@@ -284,24 +334,44 @@ fn table() -> Vec<(&'static str, Vec<Command>, bool)> {
             false,
         ),
         // Redirections.
-        ("npx x > out.txt 2>&1", vec![cmd(&["npx", "x"])], false),
+        (
+            "npx x > out.txt 2>&1",
+            vec![writing(cmd(&["npx", "x"]), &["out.txt"])],
+            false,
+        ),
         (
             "cargo test &> /dev/null",
-            vec![cmd(&["cargo", "test"])],
+            vec![writing(cmd(&["cargo", "test"]), &["/dev/null"])],
             false,
         ),
         (
             "grep a < in.txt >> out.txt",
-            vec![cmd(&["grep", "a"])],
+            vec![writing(cmd(&["grep", "a"]), &["out.txt"])],
             false,
         ),
         ("cat <<< 'npx'", vec![cmd(&["cat"])], false),
+        (
+            "echo a >| /work/a.txt 2> /work/err.txt",
+            vec![writing(
+                cmd(&["echo", "a"]),
+                &["/work/a.txt", "/work/err.txt"],
+            )],
+            false,
+        ),
+        (
+            "cat > \"/work/my msg.txt\" <<'EOF'\nFix\nEOF",
+            vec![writing(doc(&["cat"], "Fix\n"), &["/work/my msg.txt"])],
+            false,
+        ),
         // Text that cannot be fully read.
         ("echo \"open", vec![cmd(&["echo", "open"])], true),
         ("echo 'open", vec![cmd(&["echo", "open"])], true),
         (
             "echo $(npx x",
-            vec![cmd(&["echo", "$(npx x"]), cmd(&["npx", "x"])],
+            vec![
+                expanding(cmd(&["echo", "$(npx x"]), &[1]),
+                cmd(&["npx", "x"]),
+            ],
             true,
         ),
         ("a )", vec![cmd(&["a"])], true),

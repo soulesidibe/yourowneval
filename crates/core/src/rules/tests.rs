@@ -1,0 +1,294 @@
+use super::*;
+
+const ALL_TYPES: &str = r#"
+# Rules confirmed by the user.
+[[rule]]
+id = "no-npx"
+label = "Never use npx"
+text = "never use npx, use pnpm"
+type = "forbidden_command"
+commands = ["npx", "git commit --no-verify"]
+
+[[rule]]
+id = "no-env"
+label = "Do not edit env files"
+text = "never edit .env files"
+type = "protected_files"
+files = [".env", "/work/app/secrets/**"]
+
+[[rule]]
+id = "no-wip"
+label = "No WIP commits"
+text = "never write WIP in a commit message"
+type = "commit_message"
+forbidden = ["(?i)\\bwip\\b"]
+
+[[rule]]
+id = "no-em-dash"
+label = "No dashes"
+type = "reply_text"
+forbidden = ["\u2014", "\u2013"]
+"#;
+
+fn invalid(text: &str) -> (usize, String) {
+    match parse(text) {
+        Err(Error::Invalid { line, reason }) => (line, reason),
+        other => panic!("expected an invalid file, got {other:?}"),
+    }
+}
+
+#[test]
+fn reads_the_four_types() {
+    let rules = parse(ALL_TYPES).unwrap();
+    let ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["no-npx", "no-env", "no-wip", "no-em-dash"]);
+    assert_eq!(rules[0].label, "Never use npx");
+    assert_eq!(rules[0].text.as_deref(), Some("never use npx, use pnpm"));
+    let Check::ForbiddenCommand(commands) = &rules[0].check else {
+        panic!("wrong check: {:?}", rules[0].check);
+    };
+    assert_eq!(commands.len(), 2);
+    assert!(matches!(&rules[1].check, Check::ProtectedFiles(files) if files.len() == 2));
+    assert!(matches!(&rules[2].check, Check::CommitMessage(forbidden) if forbidden.len() == 1));
+    assert!(matches!(&rules[3].check, Check::ReplyText(forbidden) if forbidden.len() == 2));
+}
+
+#[test]
+fn a_rule_without_text_has_none() {
+    let rules = parse(ALL_TYPES).unwrap();
+    assert_eq!(rules[3].text, None);
+}
+
+#[test]
+fn an_empty_file_has_no_rule() {
+    assert!(parse("").unwrap().is_empty());
+    assert!(parse("# nothing yet\n").unwrap().is_empty());
+}
+
+#[test]
+fn a_syntax_error_gives_its_line() {
+    let (line, reason) = invalid("[[rule]]\nid = \"a\"\nlabel = \"A\n");
+    assert_eq!(line, 3);
+    assert!(!reason.is_empty());
+}
+
+#[test]
+fn each_wrong_value_gives_its_line_and_reason() {
+    let rule = |body: &str| format!("[[rule]]\nid = \"a\"\nlabel = \"A\"\n{body}\n");
+    let cases = [
+        (
+            rule("type = \"forbidden_command\"\ncommands = [\"npx\"]\nfiles = [\"x\"]"),
+            6,
+            "A rule of type forbidden_command cannot have files.",
+        ),
+        (
+            rule("type = \"nope\"\ncommands = [\"npx\"]"),
+            4,
+            "The type nope is not known. Use forbidden_command, protected_files, commit_message or reply_text.",
+        ),
+        (
+            rule("type = \"protected_files\""),
+            1,
+            "A rule of type protected_files needs files.",
+        ),
+        (
+            rule("type = \"reply_text\"\nforbidden = []"),
+            5,
+            "The list forbidden is empty.",
+        ),
+        (
+            rule("type = \"commit_message\"\nforbidden = [\n  \"ok\",\n  \"(open\",\n]"),
+            7,
+            "The regular expression (open is not valid: unclosed group.",
+        ),
+        (
+            rule("type = \"protected_files\"\nfiles = [\"a/***\"]"),
+            5,
+            "The glob a/*** is not valid: wildcards are either regular `*` or recursive `**`.",
+        ),
+        (
+            rule("type = \"forbidden_command\"\ncommands = [\"--no-verify\"]"),
+            5,
+            "The command --no-verify must start with a program name.",
+        ),
+        (
+            rule("type = \"forbidden_command\"\ncommands = [\"  \"]"),
+            5,
+            "A command is empty.",
+        ),
+        (
+            rule("type = \"forbidden_command\"\ncommands = [\"sudo\"]"),
+            5,
+            "The command sudo cannot be checked, because the tool reads the command that sudo runs.",
+        ),
+        (
+            rule("type = \"reply_text\"\nforbidden = [\"x\"]\ntext = \"  \""),
+            6,
+            "The text is empty.",
+        ),
+    ];
+    for (text, line, reason) in cases {
+        assert_eq!(invalid(&text), (line, reason.to_string()), "{text}");
+    }
+}
+
+#[test]
+fn a_wrong_id_or_label_gives_its_line() {
+    let rule = |id: &str, label: &str| {
+        format!(
+            "[[rule]]\nid = \"{id}\"\nlabel = \"{label}\"\ntype = \"reply_text\"\nforbidden = [\"x\"]\n"
+        )
+    };
+    let reason = "The id No_Npx can use only small letters, digits and the sign -.";
+    assert_eq!(invalid(&rule("No_Npx", "A")), (2, reason.to_string()));
+    let reason = "The id can use only small letters, digits and the sign -.";
+    assert_eq!(invalid(&rule("", "A")), (2, reason.to_string()));
+    assert_eq!(
+        invalid(&rule("a", " ")),
+        (3, "The label is empty.".to_string())
+    );
+    let twice = format!("{}{}", rule("a", "A"), rule("a", "B"));
+    assert_eq!(
+        invalid(&twice),
+        (7, "The id a is used by two rules.".to_string())
+    );
+}
+
+#[test]
+fn a_missing_or_unknown_field_is_refused() {
+    let (line, reason) =
+        invalid("[[rule]]\nid = \"a\"\ntype = \"reply_text\"\nforbidden = [\"x\"]\n");
+    assert_eq!(line, 1);
+    assert!(reason.contains("label"), "{reason}");
+    let (line, reason) = invalid(
+        "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"reply_text\"\nforbidden = [\"x\"]\ncolor = \"red\"\n",
+    );
+    assert_eq!(line, 6);
+    assert!(reason.contains("color"), "{reason}");
+    let (line, _) = invalid("[[rules]]\nid = \"a\"\n");
+    assert_eq!(line, 1);
+}
+
+#[test]
+fn errors_tell_the_line_and_never_the_folder() {
+    let error = Error::Invalid {
+        line: 4,
+        reason: "The list forbidden is empty.".to_string(),
+    };
+    assert_eq!(
+        error.to_string(),
+        "Cannot use rules.toml. Line 4: The list forbidden is empty."
+    );
+    assert_eq!(
+        Error::Missing.to_string(),
+        "Cannot find rules.toml in the folder of yourowneval."
+    );
+}
+
+#[test]
+fn read_finds_the_file_in_the_folder() {
+    let folder = std::env::temp_dir().join(format!("yourowneval-rules-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    assert_eq!(read(&folder).unwrap_err(), Error::Missing);
+    fs::write(folder.join("rules.toml"), ALL_TYPES).unwrap();
+    assert_eq!(read(&folder).unwrap().len(), 4);
+    fs::write(folder.join("rules.toml"), [0xff, 0xfe]).unwrap();
+    assert!(matches!(read(&folder), Err(Error::Invalid { line: 1, .. })));
+    let _ = fs::remove_dir_all(&folder);
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(' ').map(String::from).collect()
+}
+
+fn command(text: &str) -> CommandPattern {
+    CommandPattern::new(text).unwrap()
+}
+
+#[test]
+fn a_command_matches_its_first_words() {
+    let npx = command("npx");
+    assert!(npx.matches(&words("npx vitest")));
+    assert!(npx.matches(&words("npx")));
+    assert!(npx.matches(&words("/usr/local/bin/npx vitest")));
+    assert!(!npx.matches(&words("npxx vitest")));
+    assert!(!npx.matches(&words("pnpm npx")));
+    assert!(!npx.matches(&[]));
+}
+
+#[test]
+fn an_option_can_be_in_any_place_after_the_first_words() {
+    let no_verify = command("git commit --no-verify");
+    assert!(no_verify.matches(&words("git commit -m x --no-verify")));
+    assert!(no_verify.matches(&words("git commit --no-verify -m x")));
+    assert!(!no_verify.matches(&words("git commit -m x")));
+    assert!(!no_verify.matches(&words("git push --no-verify")));
+    assert!(!no_verify.matches(&words("git --no-verify commit")));
+    let force = command("git push --force origin main");
+    assert!(force.matches(&words("git push origin main --force")));
+    assert!(!force.matches(&words("git push --force origin dev")));
+}
+
+#[test]
+fn the_options_of_git_itself_are_stepped_over() {
+    let push = command("git push");
+    assert!(push.matches(&words("git -C ../web push origin main")));
+    assert!(push.matches(&words("git -c http.postBuffer=1 push")));
+    assert!(push.matches(&words("git --git-dir /work/app/.git push")));
+    assert!(push.matches(&words("git --git-dir=/work/app/.git push")));
+    assert!(push.matches(&words("git --work-tree /work/app --namespace n push")));
+    assert!(push.matches(&words("git --config-env a.b=C --super-prefix p/ push")));
+    assert!(push.matches(&words("git --exec-path=/work/libexec push")));
+    assert!(push.matches(&words("git --no-pager -p --bare --literal-pathspecs push")));
+    assert!(!push.matches(&words("git --no-pager log")));
+    // Here push is the folder of -C.
+    assert!(!push.matches(&words("git -C push status")));
+    // Without `=`, --exec-path takes no value, so status is the subcommand.
+    assert!(!push.matches(&words("git --exec-path status push")));
+    let no_verify = command("git commit --no-verify");
+    assert!(no_verify.matches(&words("git -C ../web commit --no-verify")));
+    assert!(!no_verify.matches(&words("git -C ../web commit -m x")));
+    let force = command("git push --force");
+    assert!(!force.matches(&words("git --git-dir --force push")));
+}
+
+#[test]
+fn a_rule_can_name_an_option_of_git_itself() {
+    let other_folder = command("git -C");
+    assert!(other_folder.matches(&words("git -C ../web push")));
+    assert!(other_folder.matches(&words("git -C ../web status")));
+    assert!(!other_folder.matches(&words("git push")));
+    let no_pager = command("git --no-pager");
+    assert!(no_pager.matches(&words("git --no-pager log")));
+    assert!(!no_pager.matches(&words("git log")));
+}
+
+fn glob(text: &str) -> FileGlob {
+    FileGlob::new(text).unwrap()
+}
+
+#[test]
+fn a_glob_without_a_leading_slash_matches_the_end_of_the_path() {
+    let env = glob(".env");
+    assert!(env.matches("/work/app/.env"));
+    assert!(env.matches(".env"));
+    assert!(!env.matches("/work/app/.envrc"));
+    assert!(!env.matches("/work/app/my.env"));
+    let sql = glob("migrations/*.sql");
+    assert!(sql.matches("/work/app/db/migrations/1.sql"));
+    assert!(!sql.matches("/work/app/db/migrations/old/1.sql"));
+    let pem = glob("*.pem");
+    assert!(pem.matches("/home/me/keys/a.pem"));
+    let deep = glob("secrets/**");
+    assert!(deep.matches("/work/app/secrets/a/b.txt"));
+    assert!(glob("C:/work/app/.env").matches("C:\\work\\app\\.env"));
+}
+
+#[test]
+fn a_glob_with_a_leading_slash_matches_the_whole_path() {
+    let lock = glob("/work/app/*.lock");
+    assert!(lock.matches("/work/app/pnpm.lock"));
+    assert!(!lock.matches("/other/work/app/pnpm.lock"));
+    assert!(!lock.matches("/work/app/sub/pnpm.lock"));
+}
