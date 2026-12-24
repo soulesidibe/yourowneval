@@ -61,7 +61,7 @@ fn path_id_is_stable_and_short() {
 fn source_of_a_main_session() {
     let source = Source::of(Path::new("/r"), Path::new("/r/-work-app/s1.jsonl"));
     assert_eq!(source.session.as_deref(), Some("s1"));
-    assert!(!source.subagent);
+    assert!(source.subagent.is_none());
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn source_of_a_subagent_in_a_deeper_folder() {
     let path = Path::new("/r/-work-app/s1/subagents/a/b/agent-x.jsonl");
     let source = Source::of(Path::new("/r"), path);
     assert_eq!(source.session.as_deref(), Some("s1"));
-    assert!(source.subagent);
+    assert_eq!(source.subagent, Some(AgentId("a/b/agent-x.jsonl".into())));
 }
 
 #[test]

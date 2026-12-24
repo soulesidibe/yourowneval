@@ -15,7 +15,16 @@
 //!   `isSidechain`. Short records can miss `sessionId`, `version` and
 //!   `isSidechain`, so the session then comes from the path.
 //! - The same record can be in more than one file, for example after a
-//!   resumed session, with the same `uuid`. It is counted once.
+//!   resumed session, with the same `uuid`. An assistant record is counted
+//!   once.
+//! - A resumed or forked session file can start with copies of older
+//!   records. A copy keeps its old `uuid` and its old `sessionId`, while the
+//!   new records of the file have the new `sessionId`, which is the file
+//!   name. So a rule record counts for its own session and also for the
+//!   session of each file that holds a copy, with the agent of that file.
+//! - Records older than the period are dropped, except rule records: a
+//!   session that began before the period still had its rules loaded. They
+//!   are kept for each session that has an event in the period.
 //! - An assistant record has `effort` and `message.model`, and
 //!   `message.content` is a list of `text`, `thinking` and `tool_use` blocks.
 //!   Current versions write one block per record, older ones can write more.
@@ -68,10 +77,23 @@ pub struct Event {
     pub kind: EventKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Who wrote a record. Each subagent file is its own agent, and all of them
+/// carry the session number of the main session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Agent {
     Main,
-    Subagent,
+    Subagent(AgentId),
+}
+
+/// Tells the subagents of one session apart. It comes from a path, so it
+/// has no public value and its debug text hides it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct AgentId(String);
+
+impl fmt::Debug for AgentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AgentId(..)")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,7 +340,8 @@ impl std::error::Error for Error {}
 
 /// Reads every `.jsonl` file under `root` and keeps the records of the last
 /// `days` days before `now`. The time of each record decides, not the date
-/// of its file.
+/// of its file. Rule records of any age are kept for the sessions that have
+/// an event in the period.
 pub fn read(root: &Path, days: u32, now: SystemTime) -> Result<Logs, Error> {
     let now = match now.duration_since(UNIX_EPOCH) {
         Ok(since_epoch) => i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
@@ -348,6 +371,7 @@ pub fn read(root: &Path, days: u32, now: SystemTime) -> Result<Logs, Error> {
         ..Stats::default()
     };
     let mut seen = HashSet::new();
+    let mut seen_rules = HashSet::new();
     let mut events = Vec::new();
     for result in results {
         stats.damaged_lines += result.damaged_lines;
@@ -355,11 +379,32 @@ pub fn read(root: &Path, days: u32, now: SystemTime) -> Result<Logs, Error> {
         stats.unreadable += usize::from(result.unreadable);
         warnings.extend(result.warnings);
         for record in result.records {
-            if seen.insert(record.uuid) {
+            if record.rules {
+                // Each copy can add a session, so the result is the union of
+                // all copies and does not depend on the order of the files.
+                for event in record.events {
+                    let key = (
+                        record.uuid.clone(),
+                        event.session.clone(),
+                        event.agent.clone(),
+                    );
+                    if seen_rules.insert(key) {
+                        events.push(event);
+                    }
+                }
+            } else if seen.insert(record.uuid) {
                 events.extend(record.events);
             }
         }
     }
+    // Rule records of any age were kept. Only the sessions with an event in
+    // the period keep them.
+    let active: HashSet<String> = events
+        .iter()
+        .filter(|event| event.time >= since)
+        .map(|event| event.session.clone())
+        .collect();
+    events.retain(|event| event.time >= since || active.contains(&event.session));
     // Stable, so events of the same time keep the order of their files.
     events.sort_by_key(|event| event.time);
     Ok(Logs {
@@ -440,22 +485,23 @@ struct FileResult {
 /// The events of one log line, kept together so a record is counted once.
 struct Record {
     uuid: String,
+    /// A rule record, with one event for each session it counts for.
+    rules: bool,
     events: Vec<Event>,
 }
 
 /// What a file tells about its records before any line is read.
 struct Source {
     session: Option<String>,
-    subagent: bool,
+    /// Set for a file under `subagents/`.
+    subagent: Option<AgentId>,
 }
 
 impl Source {
     fn of(root: &Path, path: &Path) -> Source {
         let relative = path.strip_prefix(root).unwrap_or(path);
-        let folders: Vec<_> = relative
-            .parent()
-            .map(|parent| parent.components().collect())
-            .unwrap_or_default();
+        let parts: Vec<_> = relative.components().collect();
+        let folders = &parts[..parts.len().saturating_sub(1)];
         let subagents = folders
             .iter()
             .position(|folder| folder.as_os_str() == "subagents");
@@ -468,9 +514,22 @@ impl Source {
                 .and_then(|stem| stem.to_str())
                 .map(String::from),
         };
-        Source {
-            session,
-            subagent: subagents.is_some(),
+        // The path under `subagents/` is unique in a session, and the
+        // session is already in each event.
+        let subagent = subagents.map(|at| {
+            let under: PathBuf = parts[at + 1..].iter().collect();
+            AgentId(under.to_string_lossy().into_owned())
+        });
+        Source { session, subagent }
+    }
+
+    fn agent(&self, is_sidechain: bool) -> Agent {
+        match &self.subagent {
+            Some(id) => Agent::Subagent(id.clone()),
+            // Older versions could write subagent records in the main file,
+            // with nothing to tell the subagents apart. They count as one.
+            None if is_sidechain => Agent::Subagent(AgentId(String::new())),
+            None => Agent::Main,
         }
     }
 }
@@ -553,7 +612,9 @@ fn read_file(root: &Path, path: &Path, since: Timestamp) -> FileResult {
                     warn(&mut result, Some(number), WarningKind::UnknownFormat);
                 }
                 if let Some(record) = parsed.record {
-                    if record.events.first().is_some_and(|e| e.time >= since) {
+                    // A rule record stays whatever its age: a session that
+                    // began before the period still had the rule loaded.
+                    if record.rules || record.events.first().is_some_and(|e| e.time >= since) {
                         result.records.push(record);
                     }
                 }
@@ -656,16 +717,12 @@ fn parse_line(line: &[u8], source: &Source) -> Result<Parsed, Damaged> {
     let Some(session) = raw.session_id.or_else(|| source.session.clone()) else {
         return Ok(Parsed::unknown());
     };
-    let agent = if source.subagent || raw.is_sidechain {
-        Agent::Subagent
-    } else {
-        Agent::Main
-    };
+    let agent = source.agent(raw.is_sidechain);
     let event = |kind| Event {
         session: session.clone(),
         time,
         version: raw.version.clone(),
-        agent,
+        agent: agent.clone(),
         kind,
     };
 
@@ -724,10 +781,25 @@ fn parse_line(line: &[u8], source: &Source) -> Result<Parsed, Damaged> {
                 },
                 content: file.content,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // A resumed or forked session file starts with copies of older
+        // records, which keep their old `sessionId`. The rule text was in the
+        // context of the session of this file too.
+        if let Some(own) = source.session.as_ref().filter(|own| **own != session) {
+            events.push(Event {
+                session: own.clone(),
+                ..event(EventKind::RulesLoaded {
+                    files: files.clone(),
+                })
+            });
+        }
         events.push(event(EventKind::RulesLoaded { files }));
     }
-    let record = (!events.is_empty()).then_some(Record { uuid, events });
+    let record = (!events.is_empty()).then_some(Record {
+        uuid,
+        rules: kind == "attachment",
+        events,
+    });
     Ok(Parsed {
         record,
         unknown_format,

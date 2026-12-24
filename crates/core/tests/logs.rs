@@ -344,26 +344,94 @@ fn subagent_comes_from_the_folder_or_the_sidechain_flag() {
             .find(|event| {
                 matches!(&event.kind, EventKind::Assistant { block: Block::Text(t), .. } if t == text)
             })
-            .map(|event| (event.agent, event.session.clone()))
+            .map(|event| (event.agent.clone(), event.session.clone()))
     };
     assert_eq!(agent_of("Done."), Some((Agent::Main, "s1".into())));
     assert_eq!(
-        agent_of("Found three tests."),
-        Some((Agent::Subagent, "s1".into()))
+        agent_of("Found three tests.").map(|(agent, session)| (role(&agent), session)),
+        Some(("subagent", "s1".into()))
     );
     // In a deeper folder under subagents, without the sidechain flag.
     assert_eq!(
-        agent_of("Checked the build."),
-        Some((Agent::Subagent, "s1".into()))
+        agent_of("Checked the build.").map(|(agent, session)| (role(&agent), session)),
+        Some(("subagent", "s1".into()))
     );
 
-    let dir = TempDir::new("sidechain");
+    let dir = TempDir::new("sidechain-flag");
     dir.write(
         "p/s.jsonl",
         "{\"type\":\"assistant\",\"uuid\":\"c1\",\"timestamp\":\"2026-12-01T10:00:00Z\",\"isSidechain\":true,\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Side.\"}]}}\n",
     );
     let logs = read(&dir.0, 30, at("2026-12-24T00:00:00Z")).unwrap();
-    assert_eq!(logs.events[0].agent, Agent::Subagent);
+    assert_eq!(role(&logs.events[0].agent), "subagent");
+}
+
+/// The kind of agent, without the identity of a subagent, which has no
+/// public value.
+fn role(agent: &Agent) -> &'static str {
+    match agent {
+        Agent::Main => "main",
+        Agent::Subagent(_) => "subagent",
+    }
+}
+
+#[test]
+fn each_subagent_file_is_its_own_agent() {
+    let logs = read_fixture("logs", 30);
+    let agent_of = |text: &str| {
+        logs.events
+            .iter()
+            .find(|event| {
+                matches!(&event.kind, EventKind::Assistant { block: Block::Text(t), .. } if t == text)
+            })
+            .map(|event| (event.agent.clone(), event.session.clone()))
+    };
+    assert_eq!(agent_of("Done."), Some((Agent::Main, "s1".into())));
+    let Some((first @ Agent::Subagent(_), session)) = agent_of("Found three tests.") else {
+        panic!("not a subagent");
+    };
+    assert_eq!(session, "s1");
+    // In a deeper folder under subagents, without the sidechain flag.
+    let Some((second @ Agent::Subagent(_), session)) = agent_of("Checked the build.") else {
+        panic!("not a subagent");
+    };
+    assert_eq!(session, "s1");
+    assert_ne!(first, second);
+
+    // The rules of the first subagent come from its own file.
+    let rules = logs
+        .events
+        .iter()
+        .find(|event| event.agent == first && matches!(event.kind, EventKind::RulesLoaded { .. }));
+    assert!(rules.is_some());
+}
+
+#[test]
+fn agent_identity_is_never_shown() {
+    let dir = TempDir::new("agent-id");
+    dir.write(
+        "-work-hushword/s/subagents/hushword/agent-hushword.jsonl",
+        "{\"type\":\"assistant\",\"uuid\":\"c1\",\"timestamp\":\"2026-12-01T10:00:00Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Side.\"}]}}\n",
+    );
+    let logs = read(&dir.0, 30, at("2026-12-24T00:00:00Z")).unwrap();
+    let message = format!("{:?}", logs.events[0].agent);
+    assert!(message.starts_with("Subagent"), "{message}");
+    assert!(!message.contains("hushword"), "{message}");
+}
+
+#[test]
+fn sidechain_records_of_a_main_file_are_one_subagent() {
+    let dir = TempDir::new("sidechain");
+    dir.write(
+        "p/s.jsonl",
+        concat!(
+            "{\"type\":\"assistant\",\"uuid\":\"c1\",\"timestamp\":\"2026-12-01T10:00:00Z\",\"isSidechain\":true,\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Side.\"}]}}\n",
+            "{\"type\":\"assistant\",\"uuid\":\"c2\",\"timestamp\":\"2026-12-01T10:01:00Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Main.\"}]}}\n",
+        ),
+    );
+    let logs = read(&dir.0, 30, at("2026-12-24T00:00:00Z")).unwrap();
+    assert!(matches!(logs.events[0].agent, Agent::Subagent(_)));
+    assert_eq!(logs.events[1].agent, Agent::Main);
 }
 
 #[test]
