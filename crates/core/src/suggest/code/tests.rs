@@ -10,11 +10,12 @@ enum Want {
     Command(&'static [&'static str]),
     Commit(&'static [&'static str]),
     Judgment,
+    NotRule,
     /// One check of each type, in this order.
     Many(&'static [Want]),
 }
 
-use Want::{Code, Command, Commit, Judgment, Many};
+use Want::{Code, Command, Commit, Judgment, Many, NotRule};
 
 const TS: &[&str] = &["*.ts", "*.tsx", "*.mts", "*.cts"];
 const JS_ONLY: &[&str] = &["*.js", "*.jsx", "*.mjs", "*.cjs"];
@@ -415,30 +416,30 @@ const TABLE: &[(&str, Want)] = &[
         "Do not use `any`, and never run `npm audit fix`.",
         Many(&[Code(&[ANY], TS, false, false), Command(&["npm audit fix"])]),
     ),
-    // A sentence that describes the code tells a fact.
+    // A sentence that describes the code tells a fact, so it is not a rule.
     (
         "`CartPreview` (`src/CartPreview.tsx`) knows nothing about the page: no `useMemo`, no timer.",
-        Judgment,
+        NotRule,
     ),
     (
         "`lib/compat.R` holds old names for `fetchAll()` (now a helper, no side effects) and `load()` (now a wrapper).",
-        Judgment,
+        NotRule,
     ),
     (
         "`OrderTable` draws rows and nothing more: no `useEffect`, no fetch.",
-        Judgment,
+        NotRule,
     ),
     (
         "`src/clock.ts` is pure: no `Date.now()`, no globals.",
-        Judgment,
+        NotRule,
     ),
     (
         "The `Mailer` class (no retries) has no `console.log` calls.",
-        Judgment,
+        NotRule,
     ),
     (
         "`utils/text.py` has `slugify()` (no regex) and `print_table()` for the reports.",
-        Judgment,
+        NotRule,
     ),
     // The negative word ends at the next clause with a positive verb.
     (
@@ -590,7 +591,7 @@ fn describe(verdict: &Verdict) -> String {
 fn right(got: &Verdict, want: &Want) -> bool {
     let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match (got, want) {
-        (Verdict::Judgment, Judgment) => true,
+        (Verdict::Judgment, Judgment) | (Verdict::NotARule, NotRule) => true,
         (Verdict::Check(s), Code(patterns, files, tests, all)) => {
             let Some(scope) = &s.scope else {
                 return false;

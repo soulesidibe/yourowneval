@@ -158,7 +158,8 @@ where = "all"
 ## Rules that need human judgment
 
 `yourowneval init` keeps the rules that a script cannot check, and the
-suggestions that you refused, so that it does not ask again:
+suggestions that you refused, so that it does not ask again. It leaves out
+descriptions, status notes and entries of a task list:
 
 ```toml
 [[judgment]]

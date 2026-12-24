@@ -172,6 +172,21 @@ fn no_rule_file_offers_the_common_checks_except_the_ones_known() {
 }
 
 #[test]
+fn a_task_list_gives_no_judgment_rule_and_keeps_its_checks() {
+    let file = "\
+- Keep functions short.
+- 042 search field loses focus on rotate [done]. Must land before 051.
+- [x] Add the settings page, do not forget the French text
+- [ ] Never use npx
+- No desktop issue carries the `night` label.
+";
+    let plan = plan(&[file.to_string()], &RulesFile::default(), &[]);
+    let texts: Vec<Option<&str>> = plan.proposals.iter().map(|p| p.text.as_deref()).collect();
+    assert_eq!(texts, [Some("Never use npx")]);
+    assert_eq!(plan.judgment, ["Keep functions short."]);
+}
+
+#[test]
 fn one_checkable_sentence_of_an_item_gives_a_suggestion_with_the_whole_item() {
     let item = "Titles in sentence case. No em dashes or en dashes anywhere.";
     let plan = plan(&[format!("- {item}\n")], &RulesFile::default(), &[]);

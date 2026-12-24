@@ -104,7 +104,8 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
             };
             checkable = true;
             if !known.contains(&key) {
-                found.extend(suggestions.into_iter().map(|s| (Some(text.clone()), s)));
+                let text = suggest::without_checkbox(&text);
+                found.extend(suggestions.into_iter().map(|s| (Some(text.to_string()), s)));
             }
         }
     }

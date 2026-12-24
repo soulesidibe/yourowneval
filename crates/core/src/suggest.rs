@@ -178,13 +178,8 @@ fn list_item(line: &str) -> Option<&str> {
     if !rest.starts_with(char::is_whitespace) {
         return None;
     }
-    let rest = rest.trim_start();
-    Some(
-        ["[ ] ", "[x] ", "[X] "]
-            .iter()
-            .find_map(|task| rest.strip_prefix(task))
-            .unwrap_or(rest),
-    )
+    // A checkbox stays: it tells that the item is a task, not a rule.
+    Some(rest.trim_start())
 }
 
 const ABBREVIATIONS: &[&str] = &[
@@ -245,10 +240,15 @@ fn split_sentences(text: &str) -> Vec<&str> {
     out
 }
 
+/// A text without the checkbox of a task list at its start.
+pub fn without_checkbox(text: &str) -> &str {
+    CHECKBOX.find(text).map_or(text, |m| &text[m.end()..])
+}
+
 /// The same rule written with small differences gives the same key, so a
 /// rule found in two files is suggested once.
 pub fn key(text: &str) -> String {
-    let kept: String = text
+    let kept: String = without_checkbox(text)
         .chars()
         .filter(|c| !matches!(c, '*' | '_' | '`' | '"' | '\u{201C}' | '\u{201D}'))
         .map(|c| if c == '\u{2019}' { '\'' } else { c })
@@ -561,6 +561,29 @@ const IMPERATIVE: &[&str] = &[
     "regenerate",
     "work",
     "stay",
+    "close",
+    "filter",
+    "convert",
+    "clear",
+    "delegate",
+    "replace",
+    "copy",
+    "send",
+    "pass",
+    "validate",
+    "escape",
+    "refactor",
+    "extract",
+    "migrate",
+    "retry",
+    "translate",
+    "define",
+    "declare",
+    "register",
+    "bump",
+    "sanitize",
+    "encrypt",
+    "notify",
 ];
 
 /// Words that start a sentence that tells what to do or not to do.
@@ -719,6 +742,8 @@ pub fn classify(raw: &str) -> Verdict {
 /// Tells if a rule text can be checked, with the languages that its file
 /// names, for a rule about code that names none.
 pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
+    let checkbox = CHECKBOX.is_match(raw);
+    let raw = without_checkbox(raw);
     let text = Text::new(raw);
     // A language at the start, like "In TypeScript,", and "outside tests"
     // are not conditions for a rule about code, so they are read apart. The
@@ -812,12 +837,290 @@ pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
             }
         }
     }
+    // A text that gives no check is judged as a whole. Only then, so that a
+    // text that gives a check always gives the same check.
     match found.len() {
         0 if text.s.chars().count() > LONG && !starts_instruction(first) => Verdict::NotARule,
+        0 if checkbox || task_entry(&text.s) || !tells_what_to_do(&text) => Verdict::NotARule,
         0 => Verdict::Judgment,
         1 => found.pop().map_or(Verdict::Judgment, Verdict::Check),
         _ => Verdict::Checks(found),
     }
+}
+
+/// A checkbox of a task list, as in "[x] Add the settings page".
+static CHECKBOX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\[[ xX]\]\s+").expect("valid pattern"));
+
+/// An issue number at the start, as in "042 search field loses focus" or
+/// "#231 dark mode". A short number is more often a count, as in "80
+/// columns".
+static ISSUE_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:#[0-9]+|0[0-9]+|[0-9]{3,})\s*(?:\[|[A-Za-z])").expect("valid pattern")
+});
+
+/// A number that is a limit, as in "120 characters per line at most".
+static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:at\s+most|at\s+least|max(?:imum)?|min(?:imum)?|per|or\s+(?:less|fewer|more)|limit)\b")
+        .expect("valid pattern")
+});
+
+/// What tells the state of one piece of work: a status in brackets, a link
+/// to an issue in brackets, a dependency, a dated status or a summary like
+/// "All shipped".
+static WORK_STATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)[\[(]\s*(?:done|open|closed|fixed|todo|to\s+do|wip|in\s+progress|blocked|review|in\s+review|wontfix|won't\s+fix|shipped|merged|landed|dropped|cancell?ed|paused|on\s+hold|[0-9]{4}-[0-9]{2}-[0-9]{2})\s*[\])]",
+        r"|\[\s*\[?#[0-9]+",
+        r"|[\[(][^\[\]()]*\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b[^\[\]()]*[\])]",
+        r"|\b(?:blocks|blocked|depends|waits|waiting)\s+(?:on|by|for)\s*:",
+        r"|\b(?:filed|opened|closed|fixed|shipped|done|merged|landed|reported|status|updated|resolved|started|cancell?ed)\W{0,3}(?:on\s+)?[0-9]{4}-[0-9]{2}-[0-9]{2}",
+        r"|^(?:all|everything|nothing)\s+(?:is\s+|are\s+)?(?:shipped|done|open|closed|merged|landed|fixed)\b",
+    ))
+    .expect("valid pattern")
+});
+
+/// Tells if a text is an entry of an issue list or a task list. Such an
+/// entry is about one piece of work, so an instruction in it, like "Must
+/// land before 051", is for this work only.
+fn task_entry(s: &str) -> bool {
+    // "Build order (checked 2026-03-01): take 31" is a plan from that day.
+    static DATED_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^[^:()\[\]]{1,40}[(\[][^()\[\]]*\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b[^()\[\]]*[)\]]\s*:",
+        )
+        .expect("valid pattern")
+    });
+    if (ISSUE_START.is_match(s) && !LIMIT.is_match(s)) || DATED_LABEL.is_match(s) {
+        return true;
+    }
+    // "Mark an entry [done] only when its test passes" is a rule. A first
+    // sentence with "cannot" or "should" in it, as in "Menu cannot be opened
+    // twice [done]", is the title of the work.
+    let first = split_sentences(s)
+        .first()
+        .map_or("", |first| strip_lead(first));
+    // "Build order (checked 2026-03-01): take 31" starts with a label.
+    let first = first.split_once(": ").map_or(first, |(_, rest)| rest);
+    WORK_STATE.is_match(s) && !starts_instruction(first) && !YOU_MUST.is_match(first)
+}
+
+/// The start of a report of the past, as in "Based on the March numbers" or
+/// "Last year we moved". Its conclusion is for this report only. "Taken
+/// from" is a report only with a date or a number, as in "Taken from the
+/// 2026-02-10 survey", and not in "Taken from the shared kit: never edit".
+static REPORT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:based\s+on|according\s+to|as\s+of|last\s+(?:week|month|year|quarter|sprint)|in\s+(?:19|20)[0-9]{2}\b|yesterday|(?:taken|sourced)\s+from\b.*[0-9])")
+        .expect("valid pattern")
+});
+
+/// Tells if a text has a sentence that tells what to do. A fact, a report of
+/// the past and a list of features do not.
+fn tells_what_to_do(text: &Text) -> bool {
+    static IN_IT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^no\s.*\b(?:in|inside|from|of)\s+(?:it|them|there)\b")
+            .expect("valid pattern")
+    });
+    static FACT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:is|are|was|were|has|have|had)\b").expect("valid pattern")
+    });
+    let sentences: Vec<&str> = text.s.split(PART).flat_map(split_sentences).collect();
+    sentences.iter().enumerate().any(|(n, &sentence)| {
+        if REPORT.is_match(sentence) || titles_a_description(sentence) || cannot_fact(sentence) {
+            return false;
+        }
+        // "`tools/demo/` builds a copy. No Go in it and none of it is
+        // released." tells what is in the folder. "No hand edits in it" alone
+        // can be a rule for it.
+        let in_it = IN_IT.is_match(sentence.trim()) && FACT.is_match(sentence);
+        if n > 0 && in_it && describes_code(sentences[n - 1], text) {
+            return false;
+        }
+        // "Pure Go, no cgo, runs on Linux" lists the features of a project,
+        // and "`src/clock.ts` is pure: no globals" describes a file. "No cgo"
+        // and "no globals" are facts. "Pure Go, no cgo" alone can be a rule
+        // for the text, as "short sentences, no slang" is.
+        let features = describes_code(sentence, text)
+            || sentence
+                .split([',', ':', ';'])
+                .skip(1)
+                .any(starts_with_fact_verb);
+        clauses(sentence.to_string())
+            .iter()
+            .enumerate()
+            .any(|(i, clause)| {
+                let stripped = strip_lead(clause);
+                // Not first, or after a label as in "is pure: no globals".
+                let inside = i > 0 || stripped.len() < clause.trim().len();
+                let feature = NO_START.is_match(stripped) && inside && features;
+                is_rule(stripped) && !states_fact(stripped) && !feature
+            })
+    })
+}
+
+/// Tells if a sentence is a title before a description of a command or a
+/// file, as in "Store pictures: `npm run pictures` makes 5 for each
+/// language". The first word of the title can look like a verb.
+fn titles_a_description(sentence: &str) -> bool {
+    static TITLED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"^([^:{MARK_OPEN}]{{1,40}}):\s*{MARK_OPEN}c[0-9]+{MARK_CLOSE}\s+(\S+)"
+        ))
+        .expect("valid pattern")
+    });
+    // In "`.map` files must be left out" the word after the code span is
+    // what the code span names.
+    const NOUNS: &[&str] = &[
+        "files",
+        "folders",
+        "directories",
+        "tests",
+        "classes",
+        "types",
+        "keys",
+        "names",
+        "scripts",
+        "modules",
+        "packages",
+        "imports",
+        "functions",
+        "methods",
+        "values",
+        "fields",
+        "tags",
+        "branches",
+        "commits",
+        "paths",
+        "assets",
+        "images",
+        "strings",
+        "calls",
+        "errors",
+        "logs",
+        "options",
+        "flags",
+        "settings",
+        "rules",
+        "entries",
+        "lines",
+        "comments",
+        "docs",
+    ];
+    static INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:must|never|always|should|shouldn't|do\s+not|don't)\b")
+            .expect("valid pattern")
+    });
+    if INSTRUCTION.is_match(sentence) {
+        return false;
+    }
+    TITLED.captures(sentence.trim()).is_some_and(|caps| {
+        let title_words = caps
+            .get(1)
+            .map_or(0, |m| m.as_str().split_whitespace().count());
+        title_words <= 3
+            && caps.get(2).is_some_and(|verb| {
+                let verb = verb.as_str();
+                starts_with_fact_verb(verb) && !NOUNS.contains(&verb.to_lowercase().as_str())
+            })
+    })
+}
+
+/// Tells if a sentence tells what a thing cannot do and what follows from
+/// it, as in "The cache cannot hold more than 50 images, so old ones drop
+/// first". "API keys cannot be stored in the repository" has no such
+/// consequence and is a rule.
+fn cannot_fact(sentence: &str) -> bool {
+    static SO: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i),\s*so\s+(.+)$").expect("valid pattern"));
+    let Some(caps) = SO.captures(sentence) else {
+        return false;
+    };
+    let (Some(all), Some(after)) = (caps.get(0), caps.get(1)) else {
+        return false;
+    };
+    let before = &sentence[..all.start()];
+    let modals: Vec<String> = MODAL
+        .captures_iter(before)
+        .filter_map(|caps| caps.get(1).map(|m| m.as_str().to_lowercase()))
+        .collect();
+    !modals.is_empty()
+        && modals.iter().all(|m| m == "cannot" || m == "can't")
+        && !YOU_MUST.is_match(before)
+        && !starts_instruction(before)
+        && !is_rule(after.as_str())
+}
+
+static NO_START: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^no\s").expect("valid pattern"));
+
+/// Tells if a text starts with a verb that tells a fact about a subject
+/// that it leaves out, as in "runs on Linux", "kept for the audit" or "not
+/// tied to one shell".
+fn starts_with_fact_verb(part: &str) -> bool {
+    let mut words = part.split_whitespace().map(str::to_lowercase);
+    let mut word = words.next().unwrap_or_default();
+    let not = word == "not";
+    if not {
+        word = words.next().unwrap_or_default();
+    }
+    let min = if not { 3 } else { 4 };
+    let participle =
+        (word.len() > min && word.ends_with("ed") && !ED_VERBS.contains(&word.as_str()))
+            || PARTICIPLES.contains(&word.as_str());
+    let third_person = word.len() > 3
+        && word.ends_with('s')
+        && !word.ends_with("ss")
+        && !word.ends_with("us")
+        && word.chars().all(|c| c.is_ascii_lowercase());
+    participle || third_person
+}
+
+/// Tells if a text that starts with "No" or "All" tells what is, as in "No
+/// desktop issue carries the label" or "All entries keep their numbers",
+/// and not what to do, as in "No magic numbers in the code".
+fn states_fact(s: &str) -> bool {
+    static START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:no|all|none|nothing|nobody)\b").expect("valid pattern")
+    });
+    static NO_LONGER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^no\s+longer\b").expect("valid pattern"));
+    const DETERMINERS: &[&str] = &[
+        "the", "a", "an", "their", "its", "our", "your", "my", "his", "her", "this", "that",
+        "these", "those", "any", "each", "every",
+    ];
+    const NOT_VERBS: &[&str] = &[
+        "in", "on", "to", "of", "for", "from", "with", "without", "into", "inside", "outside",
+        "under", "over", "at", "by", "through", "across", "about", "after", "before", "than",
+        "like", "per", "via", "between", "against", "within", "around", "and", "or", "but", "not",
+        "as", "all", "no", "when", "if", "unless", "until",
+    ];
+    if !START.is_match(s) || MODAL.is_match(s) || YOU_MUST.is_match(s) {
+        return false;
+    }
+    if NO_LONGER.is_match(s) {
+        return true;
+    }
+    // Only the first clause: in "No `x` in the server, use the logger" the
+    // verb is for a second clause.
+    let first = s.split([',', ';', ':']).next().unwrap_or_default();
+    let words: Vec<String> = first
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric() && c != MARK_OPEN && c != MARK_CLOSE)
+                .to_lowercase()
+        })
+        .collect();
+    // A verb is found before a determiner or a code span, as in "carries
+    // the", or as a form of "be" or "have".
+    words.iter().enumerate().skip(1).any(|(i, word)| {
+        let object = DETERMINERS.contains(&word.as_str()) || word.starts_with(MARK_OPEN);
+        let before = &words[i - 1];
+        let verb_before = i >= 2
+            && before.chars().all(|c| c.is_alphabetic())
+            && !NOT_VERBS.contains(&before.as_str());
+        (object && verb_before)
+            || ["is", "are", "was", "were", "has", "have", "had"].contains(&word.as_str())
+    })
 }
 
 static NEGATIVE_START: LazyLock<Regex> = LazyLock::new(|| {
@@ -1008,6 +1311,22 @@ fn strip_lead(sentence: &str) -> &str {
     }
 }
 
+/// What each new thing needs, as in "A new screen needs a snapshot test".
+static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:each|every|any|all|a\s+new|new)\s[^,;:]*?\b(?:needs?|requires?)\b")
+        .expect("valid pattern")
+});
+
+/// A label that names a norm, as in "Acceptance for a new parser: two
+/// green builds".
+static NORM_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:acceptance|requirements?|conventions?|policy|rules?|standards?|definition\s+of\s+done|done\s+when)\b[^:]*:\s*\S")
+        .expect("valid pattern")
+});
+
+static WHY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:since|because)\b").expect("valid pattern"));
+
 /// Tells if a sentence tells to do or not to do something, and not only a
 /// fact.
 fn is_rule(s: &str) -> bool {
@@ -1016,6 +1335,9 @@ fn is_rule(s: &str) -> bool {
         return false;
     }
     if starts_instruction(s) || YOU_MUST.is_match(s) || WE_USE.is_match(s) || names_a_choice(s) {
+        return true;
+    }
+    if REQUIREMENT.is_match(s) || NORM_LABEL.is_match(s) {
         return true;
     }
     // "When a test fails, open an issue."
@@ -1032,6 +1354,10 @@ fn is_rule(s: &str) -> bool {
             return false;
         };
         let before = s[..modal.start()].trim_end();
+        // "since printed codes cannot be corrected" tells why.
+        if WHY.is_match(before) {
+            return false;
+        }
         let word_before = before
             .rsplit(char::is_whitespace)
             .next()
@@ -1048,7 +1374,10 @@ fn is_rule(s: &str) -> bool {
         } else {
             !COPULAS.contains(&word_before.as_str())
         };
-        place_ok && is_base_verb(&verb.as_str().to_lowercase())
+        // "must run" tells what to do, and "has never run" tells a fact.
+        let verb = verb.as_str().to_lowercase();
+        let run = verb == "run" && !["has", "have", "had"].contains(&word_before.as_str());
+        place_ok && (run || is_base_verb(&verb))
     })
 }
 
@@ -1255,6 +1584,13 @@ fn names_a_choice(s: &str) -> bool {
     let Some(after) = caps.get(1).or_else(|| caps.get(2)) else {
         return false;
     };
+    // "Uses `async` and `await`, not callbacks" is a choice of the project,
+    // written without its subject.
+    static USES: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(?:uses|prefers)\s").expect("valid pattern"));
+    if USES.is_match(s.trim()) {
+        return true;
+    }
     LIST.split(after.as_str()).all(|part| {
         let first = part.split_whitespace().next().unwrap_or_default();
         first.starts_with(MARK_OPEN) || PROGRAMS.contains(&first.to_lowercase().as_str())
