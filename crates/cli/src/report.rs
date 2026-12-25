@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use yourowneval_core::check::{RuleResult, check, check_merged};
 use yourowneval_core::init::COMMON;
 use yourowneval_core::logs::{self, Event};
-use yourowneval_core::rules::{self, Check};
+use yourowneval_core::rules::{self, Check, Rule};
 
 use crate::{Style, card, json, number, plural};
 
@@ -47,7 +47,11 @@ pub fn run(
     with_text: bool,
 ) -> Result<String, String> {
     let now = SystemTime::now();
-    let logs = match logs::read(root, days, now) {
+    // The rules are read first, as they tell what to read in the logs. A
+    // missing file is told after the logs, with the number of sessions.
+    let file = rules::read(tool_home);
+    let used: &[Rule] = file.as_ref().map_or(&[], |file| &file.rules);
+    let logs = match crate::read_logs(root, days, now, used) {
         Ok(logs) if logs.stats.files > 0 => logs,
         // A tool that reads the Markdown or the JSON expects a report, so
         // no report is an error there.
@@ -65,7 +69,7 @@ pub fn run(
         );
     }
     let sessions = sessions(&logs.events);
-    let file = match rules::read(tool_home) {
+    let file = match file {
         Ok(file) => file,
         Err(rules::Error::Missing) if format != Format::Text => {
             return Err(format!(
@@ -94,7 +98,7 @@ pub fn run(
             let input = json::Input {
                 days,
                 sessions,
-                judgment: file.judgment.len(),
+                judgment: file.unchecked().len(),
                 stats: &logs.stats,
                 now,
             };
@@ -131,7 +135,7 @@ pub fn run(
             let lines: Vec<Line> = results.iter().map(Line::new).collect();
             return Ok(markdown(
                 &lines,
-                file.judgment.len(),
+                file.unchecked().len(),
                 days,
                 sessions,
                 with_text,
@@ -155,8 +159,20 @@ pub fn run(
     }
     let results = check_merged(&file.rules, &logs.events);
     let lines: Vec<Line> = results.iter().map(Line::new).collect();
-    out.push_str(&render(&lines, file.judgment.len(), days, style));
+    out.push_str(&render(&lines, file.unchecked().len(), days, style));
     Ok(out)
+}
+
+/// The sentence about the rules that are not checked, without its end.
+fn not_checked(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 rule is not checked, because a script cannot check it".to_string()),
+        n => Some(format!(
+            "{} rules are not checked, because a script cannot check them",
+            number(n)
+        )),
+    }
 }
 
 fn header(days: u32, sessions: usize) -> String {
@@ -212,7 +228,10 @@ impl Line {
             }
         };
         let mut main = Cell::empty(empty(result.loaded_main));
-        let mut subagents = Cell::empty(empty(result.loaded_subagent));
+        // Each edit of an agent_files rule counts for the main agent, so the
+        // subagents never have a check, whatever they loaded.
+        let by_main = matches!(result.rule.check, Check::AgentFiles(_));
+        let mut subagents = Cell::empty(empty(result.loaded_subagent || by_main));
         let mut models: BTreeMap<&str, (Cell, Cell)> = BTreeMap::new();
         for (key, counts) in &result.groups {
             let model = models
@@ -353,10 +372,8 @@ pub fn markdown(
     if lines.iter().any(|l| l.common) {
         out.push_str("A common check is not in your rule files. Claude was never told it.\n");
     }
-    match judgment {
-        0 => {}
-        1 => out.push_str("1 rule needs human judgment.\n"),
-        n => out.push_str(&format!("{} rules need human judgment.\n", number(n))),
+    if let Some(sentence) = not_checked(judgment) {
+        out.push_str(&format!("{sentence}.\n"));
     }
     out.push_str(&format!(
         "\nMade with yourowneval {}.\n",
@@ -459,12 +476,14 @@ pub fn render(lines: &[Line], judgment: usize, days: u32, style: Style) -> Strin
     if lines.iter().any(|l| l.common) {
         out.push_str("A common check is not in your rule files. Claude was never told it.\n");
     }
-    if judgment > 0 {
-        let rules = match judgment {
-            1 => "1 rule needs".to_string(),
-            n => format!("{} rules need", number(n)),
-        };
-        out.push_str(&format!("{rules} human judgment: yourowneval rules\n"));
+    if let Some(sentence) = not_checked(judgment) {
+        let line = format!("{sentence}: yourowneval rules");
+        // From 1,000 rules, the line would not fit in 80 columns.
+        if line.chars().count() <= 80 {
+            out.push_str(&format!("{line}\n"));
+        } else {
+            out.push_str(&format!("{sentence}.\nSee them: yourowneval rules\n"));
+        }
     }
     match broken.first() {
         Some(line) => out.push_str(&format!("See each break: yourowneval show {}\n", line.id)),

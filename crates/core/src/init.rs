@@ -23,7 +23,7 @@ pub struct Proposal {
 #[derive(Debug)]
 pub struct Plan {
     pub proposals: Vec<Proposal>,
-    /// The new rules that need human judgment.
+    /// The new rules that a script cannot check.
     pub judgment: Vec<String>,
     /// No rule of the files can be checked, so the common checks are
     /// offered.
@@ -70,9 +70,11 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
         .rules
         .iter()
         .filter_map(|rule| rule.text.as_deref())
-        .chain(existing.judgment.iter().map(String::as_str))
         .map(suggest::key)
         .collect();
+    // A text saved as one that a script cannot check is asked again when
+    // this version can check it, as an older version could not.
+    let judged: HashSet<String> = existing.judgment.iter().map(|t| suggest::key(t)).collect();
     let mut ids: HashSet<String> = existing.rules.iter().map(|rule| rule.id.clone()).collect();
     for declined in &existing.declined {
         match declined {
@@ -94,7 +96,7 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
             let suggestions = match suggest::classify_in(&text, langs) {
                 Verdict::NotARule => continue,
                 Verdict::Judgment => {
-                    if !known.contains(&key) {
+                    if !known.contains(&key) && !judged.contains(&key) {
                         judgment.push(text);
                     }
                     continue;

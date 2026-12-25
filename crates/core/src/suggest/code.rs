@@ -132,6 +132,19 @@ static NAMES: LazyLock<Vec<(Regex, Lang)>> = LazyLock::new(|| {
     .collect()
 });
 
+/// The globs of the language with this exact name, like `Go` or
+/// `TypeScript`.
+pub fn lang_globs(name: &str) -> Option<&'static [&'static str]> {
+    NAMES
+        .iter()
+        .find(|(pattern, _)| {
+            pattern
+                .find(name)
+                .is_some_and(|m| m.start() == 0 && m.end() == name.len())
+        })
+        .map(|(_, lang)| lang.globs())
+}
+
 /// An extension of a file name, like `.ts` or `*.py`.
 static EXTENSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[\s`*(/,])\*?\.(tsx|ts|mts|cts|jsx|js|mjs|cjs|css|scss|less|rs|py|go|swift|kts|kt|java|php|cs|dart|rb)\b")

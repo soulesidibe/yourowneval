@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use yourowneval_core::{paths, rules};
+use std::time::SystemTime;
+
+use yourowneval_core::rules::{Check, Rule};
+use yourowneval_core::{logs, paths, rules};
 
 mod card;
 mod init;
@@ -77,7 +80,7 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// List the rules to check and the rules that need human judgment.
+    /// List the rules to check and the rules that are not checked.
     Rules,
     /// Show each break of one rule, newest first, with the text around it.
     Show {
@@ -253,6 +256,24 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
+/// Reads the logs, with the names of the subagents only when a rule needs
+/// them, as they are in other files.
+pub fn read_logs(
+    root: &std::path::Path,
+    days: u32,
+    now: SystemTime,
+    rules: &[Rule],
+) -> Result<logs::Logs, logs::Error> {
+    if rules
+        .iter()
+        .any(|rule| matches!(rule.check, Check::AgentFiles(_)))
+    {
+        logs::read_with_agent_types(root, days, now)
+    } else {
+        logs::read(root, days, now)
+    }
+}
+
 fn list_rules() -> Result<String, String> {
     let home = paths::tool_home().map_err(|e| e.to_string())?;
     let file = match rules::read(&home) {
@@ -279,14 +300,15 @@ fn list_rules() -> Result<String, String> {
             ));
         }
     }
-    if file.judgment.is_empty() {
-        out.push_str("\nRules that need human judgment: none.\n");
+    let unchecked = file.unchecked();
+    if unchecked.is_empty() {
+        out.push_str("\nRules that are not checked: none.\n");
     } else {
         out.push_str(&format!(
-            "\nRules that need human judgment ({}):\n",
-            file.judgment.len()
+            "\nRules that are not checked ({}):\n",
+            unchecked.len()
         ));
-        for text in &file.judgment {
+        for text in unchecked {
             let text: Vec<&str> = text.split_whitespace().collect();
             out.push_str(&format!("  {}\n", text.join(" ")));
         }

@@ -220,3 +220,53 @@ fn a_long_rule_gets_a_short_label_and_keeps_its_whole_text() {
     let again = yourowneval_core::init::plan(&[format!("- {item}\n")], &existing, &[]);
     assert!(again.proposals.is_empty());
 }
+
+const DELEGATION: &str = "\
+# Agents
+
+- Every Go file is written by the `go-expert` agent. Delegate it.
+- Keep functions short.
+";
+
+#[test]
+fn a_saved_judgment_text_that_now_gives_a_check_is_suggested() {
+    // An older version saved the rule as one that a script cannot check.
+    let old = parse(
+        "[[judgment]]\ntext = \"Every Go file is written by the `go-expert` agent. Delegate it.\"\n\n\
+         [[judgment]]\ntext = \"Keep functions short.\"\n",
+    )
+    .unwrap();
+    let plan = plan(&[DELEGATION.to_string()], &old, &[]);
+    let found: Vec<(&str, &str, Option<&str>)> = plan
+        .proposals
+        .iter()
+        .map(|p| (p.id.as_str(), p.suggestion.kind, p.text.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "go-files-only-by-go-expert",
+            "agent_files",
+            Some("Every Go file is written by the `go-expert` agent. Delegate it.")
+        )]
+    );
+    assert_eq!(
+        plan.proposals[0].suggestion.patterns,
+        ["go-expert".to_string()]
+    );
+    // The judgment text stays known: it is not saved twice.
+    assert!(plan.judgment.is_empty());
+
+    // Once refused, it is not suggested again.
+    let refused = parse(&format!(
+        "{}\n{}",
+        "[[judgment]]\ntext = \"Every Go file is written by the `go-expert` agent. Delegate it.\"\n",
+        yourowneval_core::rules::declined_toml(&Declined::Text(
+            "Every Go file is written by the `go-expert` agent. Delegate it.".to_string()
+        ))
+    ))
+    .unwrap();
+    let again = yourowneval_core::init::plan(&[DELEGATION.to_string()], &refused, &[]);
+    assert!(again.proposals.is_empty());
+    assert_eq!(again.judgment, ["Keep functions short."]);
+}

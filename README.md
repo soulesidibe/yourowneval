@@ -61,7 +61,7 @@ FOLLOWED
 
 2 of 50 means 2 breaks in 50 checks.
 A common check is not in your rule files. Claude was never told it.
-1 rule needs human judgment: yourowneval rules
+1 rule is not checked, because a script cannot check it: yourowneval rules
 See each break: yourowneval show no-em-dash
 ```
 
@@ -71,7 +71,7 @@ rules.
 
 ## What it checks
 
-A script can check five types of rules:
+A script can check six types of rules:
 
 - `forbidden_command`: a command that Claude must not run, like "Never use
   npx."
@@ -83,6 +83,8 @@ A script can check five types of rules:
   replies."
 - `code_text`: code that must not be in an edit of some files, like "No
   console.log in TypeScript code."
+- `agent_files`: files that only a named agent may edit, like "Go files are
+  written by the `go-expert` agent."
 
 [docs/rules.md](docs/rules.md) shows each type with an example of
 `rules.toml`.
@@ -101,7 +103,7 @@ Rules to check (5):
   no-em-dash  No em dashes in replies  (reply_text)
   no-co-author  No co-author line in commits  (commit_message)
 
-Rules that need human judgment (1):
+Rules that are not checked (1):
   Keep functions short.
 ```
 
@@ -172,6 +174,8 @@ It reads:
   of `CLAUDE_CONFIG_DIR` when it is set, or in the folder of `--logs`;
 - your user rule file, `~/.claude/CLAUDE.md`. The rule files of your projects
   are read from the logs, where Claude Code wrote them;
+- the field `agentType` of each `agent-x.meta.json` beside the log of a
+  subagent, only when an `agent_files` rule needs the name of the agent;
 - its own files.
 
 It saves its files in `~/.yourowneval`, or in the folder of

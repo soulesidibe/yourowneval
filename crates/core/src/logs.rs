@@ -35,7 +35,7 @@
 //!   A rule file loaded later from a subfolder is an attachment of type
 //!   `nested_memory`, with the file in `attachment.content`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
@@ -87,8 +87,41 @@ pub enum Agent {
 
 /// Tells the subagents of one session apart. It comes from a path, so it
 /// has no public value and its debug text hides it.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct AgentId(String);
+#[derive(Clone)]
+pub struct AgentId {
+    path: String,
+    /// The name of the agent, like `go-expert`, when it was read.
+    kind: Option<String>,
+}
+
+// Only the path tells the agents apart. The name can be known for one copy
+// of a record and not for another, and the rules that an agent loaded must
+// still be found.
+impl PartialEq for AgentId {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Eq for AgentId {}
+
+impl std::hash::Hash for AgentId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.path.hash(state);
+    }
+}
+
+impl Agent {
+    /// The name of a subagent, like `go-expert` or `my-plugin:go-expert`.
+    /// `None` for the main agent, and when the name is not known or was not
+    /// read.
+    pub fn agent_type(&self) -> Option<&str> {
+        match self {
+            Agent::Main => None,
+            Agent::Subagent(id) => id.kind.as_deref(),
+        }
+    }
+}
 
 impl fmt::Debug for AgentId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -403,6 +436,16 @@ impl std::error::Error for Error {}
 /// of its file. Rule records of any age are kept for the sessions that have
 /// an event in the period.
 pub fn read(root: &Path, days: u32, now: SystemTime) -> Result<Logs, Error> {
+    read_logs(root, days, now, false)
+}
+
+/// Same as [`read`], and also reads the name of each subagent, beside its
+/// log file. Only a rule about who edits a file needs it.
+pub fn read_with_agent_types(root: &Path, days: u32, now: SystemTime) -> Result<Logs, Error> {
+    read_logs(root, days, now, true)
+}
+
+fn read_logs(root: &Path, days: u32, now: SystemTime, agent_types: bool) -> Result<Logs, Error> {
     let now = match now.duration_since(UNIX_EPOCH) {
         Ok(since_epoch) => i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
         Err(_) => 0,
@@ -423,17 +466,43 @@ pub fn read(root: &Path, days: u32, now: SystemTime) -> Result<Logs, Error> {
     // order of the folder entries or of the threads.
     files.sort();
 
-    let results = read_in_parallel(root, &files, since);
+    let results = read_in_parallel(root, &files, since, agent_types);
 
     let mut stats = Stats {
         files: files.len(),
         unreadable: warnings.len(),
         ..Stats::default()
     };
+    // A session in two project folders has each record in two files, and the
+    // agent file can be beside only one of them. So a copy with no name takes
+    // the name of another copy. The smallest name wins, so the result does
+    // not depend on the order of the files.
+    let mut names: HashMap<String, String> = HashMap::new();
+    for record in results.iter().flat_map(|result| &result.records) {
+        let Some(name) = record.events.first().and_then(|e| e.agent.agent_type()) else {
+            continue;
+        };
+        match names.get_mut(&record.uuid) {
+            Some(kept) if name < kept.as_str() => *kept = name.to_string(),
+            Some(_) => {}
+            None => {
+                names.insert(record.uuid.clone(), name.to_string());
+            }
+        }
+    }
     let mut seen = HashSet::new();
     let mut seen_rules = HashSet::new();
     let mut events = Vec::new();
-    for result in results {
+    for mut result in results {
+        for record in &mut result.records {
+            if let Some(name) = names.get(&record.uuid) {
+                for event in &mut record.events {
+                    if let Agent::Subagent(id) = &mut event.agent {
+                        id.kind = Some(name.clone());
+                    }
+                }
+            }
+        }
         stats.damaged_lines += result.damaged_lines;
         stats.unknown_format += result.unknown_format;
         stats.unreadable += usize::from(result.unreadable);
@@ -498,7 +567,12 @@ fn find_files(entries: fs::ReadDir, files: &mut Vec<PathBuf>, warnings: &mut Vec
     }
 }
 
-fn read_in_parallel(root: &Path, files: &[PathBuf], since: Timestamp) -> Vec<FileResult> {
+fn read_in_parallel(
+    root: &Path,
+    files: &[PathBuf],
+    since: Timestamp,
+    agent_types: bool,
+) -> Vec<FileResult> {
     let threads = thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(files.len())
@@ -513,7 +587,7 @@ fn read_in_parallel(root: &Path, files: &[PathBuf], since: Timestamp) -> Vec<Fil
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         let Some(path) = files.get(index) else { break };
-                        done.push((index, read_file(root, path, since)));
+                        done.push((index, read_file(root, path, since, agent_types)));
                     }
                     done
                 })
@@ -582,7 +656,10 @@ impl Source {
                 .iter()
                 .map(|part| part.as_os_str().to_string_lossy())
                 .collect();
-            AgentId(under.join("/"))
+            AgentId {
+                path: under.join("/"),
+                kind: None,
+            }
         });
         Source { session, subagent }
     }
@@ -592,10 +669,30 @@ impl Source {
             Some(id) => Agent::Subagent(id.clone()),
             // Older versions could write subagent records in the main file,
             // with nothing to tell the subagents apart. They count as one.
-            None if is_sidechain => Agent::Subagent(AgentId(String::new())),
+            None if is_sidechain => Agent::Subagent(AgentId {
+                path: String::new(),
+                kind: None,
+            }),
             None => Agent::Main,
         }
     }
+}
+
+/// The name of the agent of a subagent log, from the field `agentType` of
+/// `agent-x.meta.json` beside `agent-x.jsonl`. A missing or damaged file,
+/// or a file without the field, gives no name and no warning: the rules
+/// that need it then skip the edits of this subagent.
+fn agent_type(log: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Meta {
+        #[serde(rename = "agentType")]
+        agent_type: Option<Value>,
+    }
+    let stem = log.file_stem()?.to_str()?;
+    let bytes = fs::read(log.with_file_name(format!("{stem}.meta.json"))).ok()?;
+    let meta: Meta = serde_json::from_slice(&bytes).ok()?;
+    let name = meta.agent_type?.as_str()?.trim().to_string();
+    (!name.is_empty()).then_some(name)
 }
 
 fn name(component: Component<'_>) -> Option<String> {
@@ -630,7 +727,7 @@ impl Filter {
     }
 }
 
-fn read_file(root: &Path, path: &Path, since: Timestamp) -> FileResult {
+fn read_file(root: &Path, path: &Path, since: Timestamp, agent_types: bool) -> FileResult {
     let mut result = FileResult::default();
     let id = PathId::of(path);
     let warn = |result: &mut FileResult, line, kind| {
@@ -648,7 +745,12 @@ fn read_file(root: &Path, path: &Path, since: Timestamp) -> FileResult {
             return result;
         }
     };
-    let source = Source::of(root, path);
+    let mut source = Source::of(root, path);
+    if agent_types {
+        if let Some(id) = &mut source.subagent {
+            id.kind = agent_type(path);
+        }
+    }
     let filter = Filter::new();
     let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut buffer = Vec::new();

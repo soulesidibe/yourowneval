@@ -5,7 +5,7 @@ This folder is `~/.yourowneval`, or the folder in `YOUROWNEVAL_HOME` when it
 is set. `yourowneval init` writes the file for you, and you can change it by
 hand. `yourowneval rules` lists what it holds.
 
-There are five types of rules. Each one is described below, with an example.
+There are six types of rules. Each one is described below, with an example.
 
 ## The fields of a rule
 
@@ -26,7 +26,7 @@ commands = ["npx"]
   counts only when Claude had this text loaded. Spaces, new lines and list
   marks do not matter. Without `text`, the rule is a common check: it counts
   in every session, and the report says that Claude was never told it.
-- `type`: one of the five types below.
+- `type`: one of the six types below.
 - `version`: the tool adds it. See [the weekly totals](totals.md).
 
 The other fields depend on the type.
@@ -155,7 +155,63 @@ where = "all"
   `Write` replaces a whole file, and the log does not hold the old content,
   so a match in its content is a break.
 
-## Rules that need human judgment
+## agent_files
+
+Files that only some agents may write. Many people let a subagent, like
+`go-expert`, write some files, and the main agent hands the work over. One
+check is one call of `Edit`, `Write`, `MultiEdit` or `NotebookEdit` on a
+file of the rule, by any agent of the session.
+
+```toml
+[[rule]]
+id = "go-files-by-go-expert"
+label = "Go files only by go-expert"
+text = "Go files are written by the `go-expert` agent."
+type = "agent_files"
+files = ["*.go", "go.mod", "server/**"]
+except_files = ["*_gen.go"]
+agents = ["go-expert"]
+```
+
+- `files` and `agents` are needed. `files` and `except_files` are globs,
+  as for `code_text`.
+- The name of a subagent is read from the file `agent-x.meta.json` that
+  Claude Code writes beside the log of the subagent. The tool reads only its
+  field `agentType`, and only when a rule of this type is in `rules.toml`.
+- An edit follows the rule when the subagent that made it is named in
+  `agents`. `go-expert` also matches the agent of a plugin,
+  `my-plugin:go-expert`. A rule that names `my-plugin:go-expert` matches
+  only that.
+- An edit breaks the rule when the main agent or a subagent with another
+  name made it.
+- When the name of the subagent is not known, because its file is missing
+  or damaged, the edit is not a check. When a session is in two project
+  folders, its logs are in both, and a name found beside either copy is
+  used.
+- A shell command that changes a file is not counted as an edit.
+
+The main agent decides who does the work, so this type counts for the main
+agent, also when a subagent made the edit:
+
+- The rule counts when the main agent had its text loaded before the edit.
+  What the subagent had loaded does not matter.
+- The check is in the column of the main agent. The subagents column says
+  "no check".
+- The model, the effort and the version are those of the last answer of the
+  main agent before the edit. An edit with no answer of the main agent
+  before it is not a check.
+- `yourowneval show` tells who made each edit and the path, like
+  `general-purpose: /work/app/server/api.go`. A long path loses its start,
+  like `general-purpose: .../server/handlers/api.go`. The other outputs
+  hold the name of an agent only when it is in the label or the text of the
+  rule, so change the label if the name is private.
+
+`yourowneval init` suggests this type for a text like "Go files are written
+by the `go-expert` agent." or "Do not edit files in `migrations/` yourself,
+use the `db-admin` agent." A sentence after it can only say it again, like
+"Use the Task tool." or "Do not edit them directly."
+
+## Rules that are not checked
 
 `yourowneval init` keeps the rules that a script cannot check, and the
 suggestions that you refused, so that it does not ask again. It leaves out
@@ -174,3 +230,8 @@ id = "no-em-dash"
 
 A refused common check is kept by its `id`. Delete a `[[declined]]` entry to
 get the suggestion again from the next `yourowneval init`.
+
+When a newer version can check a text that is saved under `[[judgment]]`,
+`yourowneval init` suggests the check. The `[[judgment]]` entry stays in the
+file, but a text that is also the `text` of a rule is not counted or listed
+as a rule that is not checked.

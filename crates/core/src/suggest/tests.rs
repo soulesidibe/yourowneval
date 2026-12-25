@@ -1179,10 +1179,8 @@ const WHOLE_ITEMS: &[(&str, Want)] = &[
         "Dates are UTC in the API. Convert them only in the view.",
         Judgment,
     ),
-    (
-        "Every Go file is written by the `go-expert` agent. Delegate it.",
-        Judgment,
-    ),
+    // "Every Go file is written by the `go-expert` agent. Delegate it." was
+    // here. It is now an `agent_files` check, in the tests of this type.
     ("The cache is shared. Clear only your own keys.", Judgment),
     ("Keep the widget code apart from the app code.", Judgment),
     (

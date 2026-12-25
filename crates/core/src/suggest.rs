@@ -14,6 +14,7 @@ use regex::Regex;
 
 use crate::rules::{CodeScope, WRAPPERS};
 
+mod agent;
 mod code;
 
 pub use code::Langs;
@@ -27,7 +28,8 @@ pub struct Suggestion {
     pub label: String,
     /// What the check looks for, in words.
     pub looks_for: String,
-    /// The files and the place of a `code_text` rule.
+    /// The files and the place of a `code_text` rule, or the files of an
+    /// `agent_files` rule.
     pub scope: Option<CodeScope>,
 }
 
@@ -48,6 +50,7 @@ pub const PROTECTED_FILES: &str = "protected_files";
 pub const COMMIT_MESSAGE: &str = "commit_message";
 pub const REPLY_TEXT: &str = "reply_text";
 pub const CODE_TEXT: &str = "code_text";
+pub const AGENT_FILES: &str = "agent_files";
 
 /// The possible rules of a file: each list item and each sentence of the
 /// other text. Code blocks, headings, tables and comments are left out.
@@ -744,6 +747,11 @@ pub fn classify(raw: &str) -> Verdict {
 pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
     let checkbox = CHECKBOX.is_match(raw);
     let raw = without_checkbox(raw);
+    if !checkbox {
+        if let Some(suggestion) = agent::suggestion(raw) {
+            return Verdict::Check(suggestion);
+        }
+    }
     let text = Text::new(raw);
     // A language at the start, like "In TypeScript,", and "outside tests"
     // are not conditions for a rule about code, so they are read apart. The
@@ -778,7 +786,10 @@ pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
     let Some(first) = sentences.first() else {
         return Verdict::NotARule;
     };
-    if !sentences.iter().any(|s| is_rule(s)) && !facts.contains(&true) {
+    if !sentences.iter().any(|s| is_rule(s))
+        && !facts.contains(&true)
+        && !agent::names_an_agent(raw)
+    {
         return Verdict::NotARule;
     }
     let conditional: Vec<bool> = sentences
@@ -841,7 +852,8 @@ pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
     // text that gives a check always gives the same check.
     match found.len() {
         0 if text.s.chars().count() > LONG && !starts_instruction(first) => Verdict::NotARule,
-        0 if checkbox || task_entry(&text.s) || !tells_what_to_do(&text) => Verdict::NotARule,
+        0 if checkbox || task_entry(&text.s) => Verdict::NotARule,
+        0 if !tells_what_to_do(&text) && !agent::names_an_agent(raw) => Verdict::NotARule,
         0 => Verdict::Judgment,
         1 => found.pop().map_or(Verdict::Judgment, Verdict::Check),
         _ => Verdict::Checks(found),

@@ -84,7 +84,7 @@ fn each_wrong_value_gives_its_line_and_reason() {
         (
             rule("type = \"nope\"\ncommands = [\"npx\"]"),
             4,
-            "The type nope is not known. Use forbidden_command, protected_files, commit_message, reply_text or code_text.",
+            "The type nope is not known. Use forbidden_command, protected_files, commit_message, reply_text, code_text or agent_files.",
         ),
         (
             rule("type = \"protected_files\""),
@@ -543,4 +543,151 @@ fn a_written_code_rule_reads_back_the_same() {
     assert!(code.covers("/work/app/a.ts"));
     assert!(!code.covers("/work/app/tests/a.ts"));
     assert_eq!(code.forbidden[0].as_str(), r"\bany\b");
+}
+
+const AGENT_FILES: &str = r#"
+[[rule]]
+id = "go-files-by-go-expert"
+label = "Go files only by go-expert"
+text = "Go files are written by the `go-expert` agent."
+type = "agent_files"
+files = ["*.go", "go.mod", "server/**"]
+except_files = ["*_gen.go"]
+agents = ["go-expert", "my-plugin:test-expert"]
+"#;
+
+#[test]
+fn reads_a_rule_of_agent_files() {
+    let file = parse(AGENT_FILES).unwrap();
+    let rule = &file.rules[0];
+    assert_eq!(rule.check.kind(), "agent_files");
+    let Check::AgentFiles(agents) = &rule.check else {
+        panic!("wrong check: {:?}", rule.check);
+    };
+    assert!(agents.covers("/work/app/main.go"));
+    assert!(agents.covers("/work/app/go.mod"));
+    assert!(agents.covers("/work/app/server/static/app.js"));
+    assert!(!agents.covers("/work/app/api_gen.go"));
+    assert!(!agents.covers("/work/app/README.md"));
+    assert!(agents.allows("go-expert"));
+    assert!(agents.allows("other-plugin:go-expert"));
+    assert!(agents.allows("my-plugin:test-expert"));
+    assert!(!agents.allows("test-expert"));
+    assert!(!agents.allows("other:test-expert"));
+    assert!(!agents.allows("general-purpose"));
+    assert!(!agents.allows("go-expert-2"));
+    assert!(!agents.allows("my-go-expert"));
+}
+
+#[test]
+fn a_wrong_rule_of_agent_files_gives_its_line_and_reason() {
+    let rule = |body: &str| {
+        format!("[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"agent_files\"\n{body}\n")
+    };
+    let cases = [
+        (
+            rule("files = [\"*.go\"]"),
+            1,
+            "A rule of type agent_files needs agents.",
+        ),
+        (
+            rule("agents = [\"go-expert\"]"),
+            1,
+            "A rule of type agent_files needs files.",
+        ),
+        (
+            rule("files = [\"*.go\"]\nagents = []"),
+            6,
+            "The list agents is empty.",
+        ),
+        (
+            rule("files = []\nagents = [\"go-expert\"]"),
+            5,
+            "The list files is empty.",
+        ),
+        (
+            rule("files = [\"*.go\"]\nagents = [\"go expert\"]"),
+            6,
+            "The name of an agent cannot be empty or have a space.",
+        ),
+        (
+            rule("files = [\"*.go\"]\nagents = [\" \"]"),
+            6,
+            "The name of an agent cannot be empty or have a space.",
+        ),
+        (
+            rule("files = [\"*.go\"]\nagents = [\"go-expert\"]\nforbidden = [\"x\"]"),
+            7,
+            "A rule of type agent_files cannot have forbidden.",
+        ),
+        (
+            rule("files = [\"*.go\"]\nagents = [\"go-expert\"]\nwhere = \"all\""),
+            7,
+            "A rule of type agent_files cannot have where.",
+        ),
+        (
+            "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"code_text\"\nforbidden = [\"x\"]\n\
+             files = [\"*\"]\nagents = [\"go-expert\"]\n"
+                .to_string(),
+            7,
+            "A rule of type code_text cannot have agents.",
+        ),
+    ];
+    for (text, line, reason) in cases {
+        assert_eq!(invalid(&text), (line, reason.to_string()), "{text}");
+    }
+}
+
+#[test]
+fn the_files_and_the_agents_are_part_of_an_agent_check() {
+    let rule = |agents: &str, files: &str| {
+        let text = format!(
+            "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"agent_files\"\n\
+             files = [{files}]\nagents = [{agents}]\n"
+        );
+        parse(&text).unwrap().rules.remove(0).check
+    };
+    let base = rule("\"go-expert\"", "\"*.go\"");
+    assert!(base.same_as(&rule("\"go-expert\"", "\"*.go\"")));
+    assert!(!base.same_as(&rule("\"web-dev\"", "\"*.go\"")));
+    assert!(!base.same_as(&rule("\"go-expert\"", "\"*.ts\"")));
+    // An agent name is not a file.
+    assert!(!rule("\"x\"", "\"y\"").same_as(&rule("\"y\"", "\"x\"")));
+}
+
+#[test]
+fn a_written_agent_rule_reads_back_the_same() {
+    let scope = CodeScope {
+        files: vec!["*.go".to_string(), "go.mod".to_string()],
+        except_files: vec!["*_gen.go".to_string()],
+        everywhere: false,
+    };
+    let text = rule_toml(
+        "go-files-by-go-expert",
+        "Go files only by go-expert",
+        Some("Go files are written by the `go-expert` agent."),
+        "agent_files",
+        &["go-expert".to_string()],
+        Some(&scope),
+    );
+    assert_eq!(
+        text,
+        "[[rule]]\nid = \"go-files-by-go-expert\"\nlabel = \"Go files only by go-expert\"\n\
+         text = \"Go files are written by the `go-expert` agent.\"\ntype = \"agent_files\"\n\
+         files = [\"*.go\", \"go.mod\"]\nexcept_files = [\"*_gen.go\"]\nagents = [\"go-expert\"]\n"
+    );
+    let first = parse(&text).unwrap().rules.remove(0).check;
+    let swapped = text.replace("[\"*.go\", \"go.mod\"]", "[\"go.mod\", \"*.go\"]");
+    assert!(first.same_as(&parse(&swapped).unwrap().rules[0].check));
+}
+
+#[test]
+fn a_judgment_text_that_is_also_a_rule_text_is_not_a_rule_that_is_not_checked() {
+    let text = format!(
+        "{AGENT_FILES}\n[[judgment]]\ntext = \"Go files are written by the go-expert agent\"\n\n\
+         [[judgment]]\ntext = \"Keep functions short.\"\n"
+    );
+    let file = parse(&text).unwrap();
+    assert_eq!(file.judgment.len(), 2, "the file keeps both");
+    assert_eq!(file.unchecked(), vec!["Keep functions short."]);
 }

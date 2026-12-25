@@ -8,6 +8,11 @@
 //! A rule with a `text` counts only for the events of an agent that had this
 //! text loaded, from the moment it was loaded. A rule with no `text` counts
 //! in every session.
+//!
+//! An `agent_files` rule is about the choice of the main agent, which
+//! decides who does the work. So it counts when the main agent had the text
+//! loaded, and each edit, also by a subagent, counts for the main agent,
+//! with the model, effort and version of its last answer before the edit.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -16,7 +21,7 @@ use regex::Regex;
 use crate::code;
 use crate::loaded::Loaded;
 use crate::logs::{Agent, Block, Event, EventKind, IsoWeek, Timestamp, ToolInput};
-use crate::rules::{Check, CodeRule, CommandPattern, FileGlob, Rule};
+use crate::rules::{AgentRule, Check, CodeRule, CommandPattern, FileGlob, Rule};
 use crate::shell;
 
 /// What one rule gave over all the events.
@@ -128,21 +133,42 @@ struct Group<'e> {
 }
 
 impl<'e> Group<'e> {
-    fn count(&mut self, event: &'e Event, effort: &Option<String>, outcome: &Outcome) {
-        self.counts.versions.extend(event.version.clone());
-        self.counts.efforts.extend(effort.clone());
+    fn count(&mut self, session: &'e str, answer: Answer<'e>, outcome: &Outcome) {
+        self.counts.versions.extend(answer.version.cloned());
+        self.counts.efforts.extend(answer.effort.cloned());
         match outcome {
             Outcome::NotReadable => self.counts.message_not_readable += 1,
             Outcome::Followed => {
                 self.counts.checks += 1;
-                self.checked.insert(&event.session);
+                self.checked.insert(session);
             }
             Outcome::Broken(_) => {
                 self.counts.checks += 1;
                 self.counts.breaks += 1;
-                self.checked.insert(&event.session);
-                self.broken.insert(&event.session);
+                self.checked.insert(session);
+                self.broken.insert(session);
             }
+        }
+    }
+}
+
+/// The model, effort and version that a check counts with.
+#[derive(Clone, Copy)]
+struct Answer<'e> {
+    model: &'e String,
+    effort: Option<&'e String>,
+    version: Option<&'e String>,
+}
+
+impl<'e> Answer<'e> {
+    fn of(event: &'e Event) -> Option<Answer<'e>> {
+        match &event.kind {
+            EventKind::Assistant { model, effort, .. } => Some(Answer {
+                model,
+                effort: effort.as_ref(),
+                version: event.version.as_ref(),
+            }),
+            EventKind::RulesLoaded { .. } => None,
         }
     }
 }
@@ -194,54 +220,81 @@ fn check_sets<'a>(sets: Vec<Vec<&'a Rule>>, events: &[Event]) -> Vec<RuleResult<
                 .iter()
                 .map(|rule| rule.text.as_deref().map(|text| loaded.rule(text)))
                 .collect();
+            let by_main = matches!(rule.check, Check::AgentFiles(_));
+            let counts = |event: &Event, agent: &Agent| {
+                rule_loaded.as_ref().is_none_or(|all| {
+                    all.iter().any(|loaded| {
+                        loaded
+                            .since(&event.session, agent)
+                            .is_some_and(|since| event.time >= since)
+                    })
+                })
+            };
             let (mut loaded_main, mut loaded_subagent) = (false, false);
             let mut groups: BTreeMap<GroupKey, Group> = BTreeMap::new();
             let mut totals: BTreeMap<AgentKey, Group> = BTreeMap::new();
             let mut breaks = Vec::new();
+            // The last answer of the main agent in each session.
+            let mut last_main: HashMap<&str, Answer> = HashMap::new();
             for event in events {
-                let EventKind::Assistant {
-                    model,
-                    effort,
-                    block,
-                } = &event.kind
-                else {
+                let Some(own) = Answer::of(event) else {
                     continue;
                 };
-                if rule_loaded
-                    .as_ref()
-                    .is_some_and(|all| !all.iter().any(|since| since.counts(event)))
-                {
+                let EventKind::Assistant { block, .. } = &event.kind else {
                     continue;
+                };
+                if event.agent == Agent::Main {
+                    last_main.insert(&event.session, own);
                 }
-                let subagent = event.agent != Agent::Main;
-                if subagent {
-                    loaded_subagent = true;
-                } else {
+                let (answer, subagent, outcomes) = if by_main {
+                    if !counts(event, &Agent::Main) {
+                        continue;
+                    }
                     loaded_main = true;
-                }
-                let outcomes = outcomes(&rule.check, block);
+                    let Some(&answer) = last_main.get(event.session.as_str()) else {
+                        continue;
+                    };
+                    let outcomes = match &rule.check {
+                        Check::AgentFiles(agents) => agent_files(agents, &event.agent, block)
+                            .into_iter()
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    (answer, false, outcomes)
+                } else {
+                    if !counts(event, &event.agent) {
+                        continue;
+                    }
+                    let subagent = event.agent != Agent::Main;
+                    if subagent {
+                        loaded_subagent = true;
+                    } else {
+                        loaded_main = true;
+                    }
+                    (own, subagent, outcomes(&rule.check, block))
+                };
                 if outcomes.is_empty() {
                     continue;
                 }
                 let key = GroupKey {
                     week: event.time.iso_week(),
-                    model: model.clone(),
+                    model: answer.model.clone(),
                     subagent,
                 };
                 let total_key = AgentKey {
-                    model: model.clone(),
+                    model: answer.model.clone(),
                     subagent,
                 };
                 let group = groups.entry(key).or_default();
                 let total = totals.entry(total_key).or_default();
                 for outcome in outcomes {
                     for group in [&mut *group, &mut *total] {
-                        group.count(event, effort, &outcome);
+                        group.count(&event.session, answer, &outcome);
                     }
                     if let Outcome::Broken(found) = outcome {
                         breaks.push(Break {
                             time: event.time,
-                            model: model.clone(),
+                            model: answer.model.clone(),
                             session: event.session.clone(),
                             subagent,
                             before: found.before,
@@ -274,16 +327,8 @@ fn outcomes(check: &Check, block: &Block) -> Vec<Outcome> {
             vec![forbidden_command(patterns, command)]
         }
         (Check::ProtectedFiles(globs), Block::ToolCall(call)) => {
-            // Only the edit tools count. A Bash call can also change a file,
-            // with `sed -i`, `>` or a script, but there are too many ways to
-            // do it to read them all, and a count that sees only some of them
-            // would mislead. So shell commands are never counted as edits.
-            let path = match &call.input {
-                ToolInput::Edit { file_path, .. }
-                | ToolInput::Write { file_path, .. }
-                | ToolInput::MultiEdit { file_path, .. } => file_path,
-                ToolInput::NotebookEdit { notebook_path, .. } => notebook_path,
-                ToolInput::Bash { .. } | ToolInput::Other => return Vec::new(),
+            let Some(path) = edited(&call.input) else {
+                return Vec::new();
             };
             let broken = globs.iter().any(|glob: &FileGlob| glob.matches(path));
             vec![if broken {
@@ -311,6 +356,45 @@ fn outcomes(check: &Check, block: &Block) -> Vec<Outcome> {
         (Check::ReplyText(forbidden), Block::Text(text)) => vec![first_match(forbidden, text)],
         _ => Vec::new(),
     }
+}
+
+/// The path of a call of an edit tool. A Bash call can also change a file,
+/// with `sed -i`, `>` or a script, but there are too many ways to do it to
+/// read them all, and a count that sees only some of them would mislead. So
+/// shell commands are never counted as edits.
+fn edited(input: &ToolInput) -> Option<&String> {
+    match input {
+        ToolInput::Edit { file_path, .. }
+        | ToolInput::Write { file_path, .. }
+        | ToolInput::MultiEdit { file_path, .. } => Some(file_path),
+        ToolInput::NotebookEdit { notebook_path, .. } => Some(notebook_path),
+        ToolInput::Bash { .. } | ToolInput::Other => None,
+    }
+}
+
+/// What one block gives for an `agent_files` rule: no outcome when it is
+/// not an edit of a file of the rule, or when the name of the subagent that
+/// made it is not known.
+fn agent_files(rule: &AgentRule, agent: &Agent, block: &Block) -> Option<Outcome> {
+    let Block::ToolCall(call) = block else {
+        return None;
+    };
+    let path = edited(&call.input).filter(|path| rule.covers(path))?;
+    let by = match agent {
+        Agent::Main => "main agent",
+        Agent::Subagent(_) => {
+            let kind = agent.agent_type()?;
+            if rule.allows(kind) {
+                return Some(Outcome::Followed);
+            }
+            kind
+        }
+    };
+    Some(Outcome::Broken(Found {
+        before: format!("{by}: "),
+        matched: path.clone(),
+        after: String::new(),
+    }))
 }
 
 /// What one edit gives for a `code_text` rule: no outcome when it is not a

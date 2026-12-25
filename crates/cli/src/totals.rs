@@ -55,7 +55,7 @@ pub fn run(days: u32, root: &Path, tool_home: &Path, style: Style) -> Result<Str
         Err(error) => return Err(error.to_string()),
     };
     // The saved weeks are shown also when Claude Code deleted all its logs.
-    let events = match logs::read(root, days, SystemTime::now()) {
+    let events = match crate::read_logs(root, days, SystemTime::now(), &file.rules) {
         Ok(logs) => logs.events,
         Err(logs::Error::MissingFolder) => Vec::new(),
         Err(error) => return Err(error.to_string()),

@@ -10,12 +10,12 @@ use std::time::SystemTime;
 use yourowneval_core::init::{Plan, Proposal, plan};
 use yourowneval_core::loaded::Loaded;
 use yourowneval_core::rules::{self, Declined};
-use yourowneval_core::{logs, paths};
+use yourowneval_core::{logs, paths, suggest};
 
 /// The rule files of this many days are read.
 const DAYS: u32 = 30;
 
-/// The rules that need human judgment shown in a terminal.
+/// The rules that are not checked shown in a terminal.
 const SHORT_LIST: usize = 10;
 
 pub fn run(yes: bool, logs: Option<PathBuf>) -> Result<(), String> {
@@ -49,7 +49,18 @@ pub fn run(yes: bool, logs: Option<PathBuf>) -> Result<(), String> {
         }
     }
 
-    let plan = plan(&files, &existing, &events);
+    let mut plan = plan(&files, &existing, &events);
+    // The names of the subagents are in other files, read only when a
+    // suggestion needs them to count its breaks.
+    if plan
+        .proposals
+        .iter()
+        .any(|p| p.suggestion.kind == suggest::AGENT_FILES)
+    {
+        if let Ok(read) = logs::read_with_agent_types(&root, DAYS, SystemTime::now()) {
+            plan = yourowneval_core::init::plan(&files, &existing, &read.events);
+        }
+    }
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mode = if yes {
@@ -105,8 +116,8 @@ impl Entries {
             (self.rules, "rule to check", "rules to check"),
             (
                 self.judgment,
-                "rule that needs human judgment",
-                "rules that need human judgment",
+                "rule that is not checked",
+                "rules that are not checked",
             ),
             (self.declined, "refused suggestion", "refused suggestions"),
         ] {
@@ -199,10 +210,10 @@ fn decide(
             count
         };
         let head = match count {
-            1 => "1 rule needs human judgment".to_string(),
-            n => format!("{n} rules need human judgment"),
+            1 => "1 rule cannot be checked by a script. It is kept in a list.".to_string(),
+            n => format!("{n} rules cannot be checked by a script. They are kept in a list."),
         };
-        writeln!(out, "\n{head}. A script cannot check them. They are kept.")?;
+        writeln!(out, "\n{head}")?;
         if shown < count {
             writeln!(
                 out,

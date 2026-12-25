@@ -32,7 +32,7 @@ not know.
 | `window_days` | number | The number of days read, up to now. This is `--days`. |
 | `sessions` | number | The sessions with an event in the period. |
 | `rules` | array | One object for each rule of `rules.toml`, in the order of the file. |
-| `judgment_rules` | number | The rules of `rules.toml` that need human judgment. They are not checked. |
+| `judgment_rules` | number | The rules of `rules.toml` that are not checked, because a script cannot check them. |
 | `skipped` | object | What could not be read. See below. |
 
 ### A rule
@@ -41,7 +41,7 @@ not know.
 | --- | --- | --- |
 | `id` | string | The id of the rule in `rules.toml`. |
 | `label` | string | The short name of the rule, written by the user. |
-| `type` | string | `forbidden_command`, `protected_files`, `commit_message`, `reply_text` or `code_text`. A check of `code_text` is one edit of a file. The JSON never holds the code of an edit. |
+| `type` | string | `forbidden_command`, `protected_files`, `commit_message`, `reply_text`, `code_text` or `agent_files`. A check of `code_text` or `agent_files` is one edit of a file. The JSON never holds the code of an edit. |
 | `from_rule_file` | boolean | `true` when the rule comes from a rule file such as `CLAUDE.md`. It then counts only when Claude had the rule loaded. `false` for a common check, which counts in every session. |
 | `text` | string | The text of the rule in the rule file. Only with `--with-rule-text`, and only when `from_rule_file` is `true`. |
 | `counts` | array | One object for each model and agent that had a check or a commit message that could not be read, sorted by model, then main agent first. Empty when the rule was never checked. |

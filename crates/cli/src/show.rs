@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use yourowneval_core::check::{Break, RuleResult, check_merged};
-use yourowneval_core::{logs, rules};
+use yourowneval_core::rules;
 
 use crate::{Style, number, plural};
 
@@ -25,7 +25,8 @@ pub fn run(
     if !rules.iter().any(|rule| rule.id == rule_id) {
         return Err(format!("No rule has the id {rule_id} in rules.toml."));
     }
-    let logs = logs::read(root, days, SystemTime::now()).map_err(|e| e.to_string())?;
+    let logs =
+        crate::read_logs(root, days, SystemTime::now(), &rules).map_err(|e| e.to_string())?;
     if !logs.warnings.is_empty() {
         eprintln!(
             "Skipped {} log lines or files that could not be read.",
@@ -81,6 +82,10 @@ pub fn render(result: &RuleResult, days: u32, limit: usize, style: Style) -> Str
         plural(breaks, "break", "breaks"),
         plural(checks, "check", "checks")
     ));
+    let about_files = matches!(
+        result.rule.check,
+        rules::Check::AgentFiles(_) | rules::Check::ProtectedFiles(_)
+    );
     for found in result.breaks.iter().rev().take(limit) {
         out.push_str(&format!(
             "\n{}  {}  {}\n  {}\n",
@@ -91,7 +96,11 @@ pub fn render(result: &RuleResult, days: u32, limit: usize, style: Style) -> Str
             } else {
                 "main agent"
             },
-            snippet(found, style),
+            if about_files {
+                path_snippet(found, style)
+            } else {
+                snippet(found, style)
+            },
         ));
     }
     if limit < breaks {
@@ -116,6 +125,29 @@ fn snippet(found: &Break, style: Style) -> String {
     let after = cut_end(&after, after_room);
     let before = cut_start(&before, room - after.chars().count());
     format!("{before}{}{after}", style.red(&matched))
+}
+
+/// A break of a rule about files: who made the edit, always whole, then the
+/// path. The end of a path tells the most, so a long path loses its start.
+fn path_snippet(found: &Break, style: Style) -> String {
+    // Even after a long name, some of the path is shown.
+    const MIN_PATH: usize = 24;
+    let before = flat(&found.before);
+    let path = flat(&found.matched);
+    let room = WIDTH.saturating_sub(before.chars().count()).max(MIN_PATH);
+    format!("{before}{}", style.red(&cut_path(&path, room)))
+}
+
+/// Keeps the end of a path in `max` characters, from a `/` when one fits.
+fn cut_path(path: &str, max: usize) -> String {
+    let cut = cut_start(path, max);
+    let Some(kept) = cut.strip_prefix("...") else {
+        return cut;
+    };
+    match kept.find('/') {
+        Some(at) if at > 0 && kept[at..].len() > 1 => format!("...{}", &kept[at..]),
+        _ => cut,
+    }
 }
 
 /// One line: each run of white space becomes one space, and each other

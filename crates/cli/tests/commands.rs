@@ -248,7 +248,7 @@ NOT ENOUGH DATA
 
 2 of 50 means 2 breaks in 50 checks.
 A common check is not in your rule files. Claude was never told it.
-1 rule needs human judgment: yourowneval rules
+1 rule is not checked, because a script cannot check it: yourowneval rules
 See each break: yourowneval show no-npx
 "
     );
@@ -294,7 +294,7 @@ Last 36,500 days, 1 session
 
 2 of 50 means 2 breaks in 50 checks.
 A common check is not in your rule files. Claude was never told it.
-1 rule needs human judgment.
+1 rule is not checked, because a script cannot check it.
 
 Made with yourowneval {}.
 ",
@@ -406,7 +406,7 @@ fn json_and_markdown_errors_go_to_the_standard_error() {
             &wrong,
             vec![],
             "Cannot use rules.toml. Line 4: The type forbidden is not known. \
-             Use forbidden_command, protected_files, commit_message, reply_text or code_text.",
+             Use forbidden_command, protected_files, commit_message, reply_text, code_text or agent_files.",
         ),
         (
             &file,
@@ -582,7 +582,7 @@ fn show_stops_on_a_wrong_rules_file() {
     assert_eq!(
         stderr(&output),
         "Cannot use rules.toml. Line 4: The type forbidden is not known. \
-         Use forbidden_command, protected_files, commit_message, reply_text or code_text.\n"
+         Use forbidden_command, protected_files, commit_message, reply_text, code_text or agent_files.\n"
     );
 }
 
@@ -776,9 +776,8 @@ fn init_yes_saves_everything_and_a_second_run_asks_only_about_new_rules() {
     assert_eq!(stderr(&output), "");
     assert_eq!(output.status.code(), Some(0));
     assert!(
-        stdout(&output).ends_with(
-            "Saved in rules.toml: 2 rules to check, 1 rule that needs human judgment.\n"
-        ),
+        stdout(&output)
+            .ends_with("Saved in rules.toml: 2 rules to check, 1 rule that is not checked.\n"),
         "{}",
         stdout(&output)
     );
@@ -796,7 +795,7 @@ fn init_yes_saves_everything_and_a_second_run_asks_only_about_new_rules() {
         "Rules to check (2):\n\
          \x20 never-use-npx  Never use npx  (forbidden_command)\n\
          \x20 do-not-edit-files-in-dist  Do not edit files in `dist/`  (protected_files)\n\
-         \nRules that need human judgment (1):\n\
+         \nRules that are not checked (1):\n\
          \x20 Never use global state.\n"
     );
 
@@ -1038,4 +1037,142 @@ fn each_command_ends_quietly_when_the_output_is_closed() {
         assert_eq!(stderr(&output), "", "args: {args:?}");
         assert_eq!(output.status.code(), Some(0), "args: {args:?}");
     }
+}
+
+const AGENT_RULE: &str = "Go files are written by the `go-expert` agent.";
+
+/// A rules.toml of an older version, which saved the agent rule as one that
+/// a script cannot check.
+const OLD_RULES: &str = "[[judgment]]\n\
+                         text = \"Go files are written by the `go-expert` agent.\"\n\n\
+                         [[judgment]]\ntext = \"Keep functions short.\"\n";
+
+/// A session where the main agent loaded the agent rule, then a subagent
+/// with another name edited a Go file.
+fn home_with_agent_rule(name: &str) -> FakeHome {
+    let home = FakeHome::new(name);
+    fs::create_dir_all(home.path.join("eval")).unwrap();
+    fs::write(home.path.join("eval/rules.toml"), OLD_RULES).unwrap();
+    let project = home.path.join("claude/projects/-work-app");
+    fs::create_dir_all(project.join("s1/subagents")).unwrap();
+    let main = format!(
+        "{{\"type\":\"attachment\",\"uuid\":\"r1\",\"timestamp\":\"{}\",\"sessionId\":\"s1\",\
+         \"attachment\":{{\"type\":\"instructions\",\"files\":[{{\"path\":\"/work/app/CLAUDE.md\",\
+         \"type\":\"Project\",\"content\":\"- {AGENT_RULE}\\n- Keep functions short.\\n\"}}]}}}}\n\
+         {{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"{}\",\"sessionId\":\"s1\",\
+         \"version\":\"2.1.330\",\"message\":{{\"model\":\"claude-opus-5-5\",\"content\":[{{\
+         \"type\":\"text\",\"text\":\"I hand this over.\"}}]}}}}\n",
+        hours_ago(3),
+        hours_ago(2),
+    );
+    fs::write(project.join("s1.jsonl"), main).unwrap();
+    let subagent = format!(
+        "{{\"type\":\"assistant\",\"uuid\":\"b1\",\"timestamp\":\"{}\",\"sessionId\":\"s1\",\
+         \"isSidechain\":true,\"version\":\"2.1.330\",\"message\":{{\"model\":\"claude-haiku-5-5\",\
+         \"content\":[{{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Edit\",\"input\":{{\
+         \"file_path\":\"/work/app/server/api.go\",\"old_string\":\"a\",\"new_string\":\"b\"}}}}]}}}}\n",
+        hours_ago(1),
+    );
+    fs::write(project.join("s1/subagents/agent-a1.jsonl"), subagent).unwrap();
+    fs::write(
+        project.join("s1/subagents/agent-a1.meta.json"),
+        "{\"agentType\":\"general-purpose\",\"description\":\"Write the handler\"}",
+    )
+    .unwrap();
+    home
+}
+
+#[test]
+fn an_agent_rule_saved_by_an_older_version_is_suggested_and_counted() {
+    let home = home_with_agent_rule("agent-files");
+    let output = home.run(&["init", "--yes"]);
+    assert_eq!(stderr(&output), "");
+    let text = stdout(&output);
+    assert!(
+        text.contains(
+            "\nSuggestion 1 of 1\nRule: Go files are written by the `go-expert` agent.\n\
+             Type: agent_files\n\
+             Looks for: Edits of Go files by an agent other than go-expert\n\
+             Breaks in the last 30 days: 1 in 1 check\n\
+             Label: Go files only by go-expert\n"
+        ),
+        "{text}"
+    );
+    // The saved judgment texts are not saved again.
+    assert!(
+        text.ends_with("Saved in rules.toml: 1 rule to check.\n"),
+        "{text}"
+    );
+    assert_no_path(&home, &output);
+    let saved = fs::read_to_string(home.path.join("eval/rules.toml")).unwrap();
+    assert!(saved.starts_with(OLD_RULES), "the old entries were changed");
+
+    // The judgment text that is now a rule is not listed or counted.
+    assert_eq!(
+        run_ok(&home, &["rules"]),
+        "Rules to check (1):\n\
+         \x20 go-files-only-by-go-expert  Go files only by go-expert  (agent_files)\n\
+         \nRules that are not checked (1):\n\
+         \x20 Keep functions short.\n"
+    );
+
+    // The edit of the subagent counts for the main agent. The report holds
+    // no name of an agent and no path.
+    let report = run_ok(&home, &[]);
+    assert!(
+        report
+            .contains("  Go files only by go-expert                  1 of 1            no check\n"),
+        "{report}"
+    );
+    assert!(
+        report.contains(
+            "1 rule is not checked, because a script cannot check it: yourowneval rules\n"
+        ),
+        "{report}"
+    );
+    assert!(!report.contains("general-purpose"), "{report}");
+    assert!(!report.contains("/work/"), "{report}");
+
+    let show = run_ok(&home, &["show", "go-files-only-by-go-expert"]);
+    assert!(
+        show.contains(
+            "  claude-opus-5-5  main agent\n  general-purpose: /work/app/server/api.go\n"
+        ),
+        "{show}"
+    );
+
+    let output = home.run(&["init", "--yes"]);
+    assert!(
+        stdout(&output)
+            .contains("No new rule to suggest. The rules that you confirmed are kept.\n"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_refused_agent_rule_is_not_suggested_again() {
+    let home = home_with_agent_rule("agent-files-refused");
+    // Without a terminal, init only prints.
+    let output = home.run(&["init"]);
+    assert!(
+        stdout(&output).contains("Type: agent_files\n"),
+        "{}",
+        stdout(&output)
+    );
+    let refused = format!(
+        "{OLD_RULES}\n[[declined]]\ntext = \"Go files are written by the `go-expert` agent.\"\n"
+    );
+    fs::write(home.path.join("eval/rules.toml"), &refused).unwrap();
+    let output = home.run(&["init", "--yes"]);
+    assert!(
+        stdout(&output)
+            .contains("No new rule to suggest. The rules that you confirmed are kept.\n"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(home.path.join("eval/rules.toml")).unwrap(),
+        refused
+    );
 }

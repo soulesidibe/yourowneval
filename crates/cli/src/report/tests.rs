@@ -73,7 +73,7 @@ NOT ENOUGH DATA
 
 2 of 50 means 2 breaks in 50 checks.
 A common check is not in your rule files. Claude was never told it.
-8 rules need human judgment: yourowneval rules
+8 rules are not checked, because a script cannot check them: yourowneval rules
 See each break: yourowneval show no-npx
 "
     );
@@ -150,7 +150,7 @@ fn no_check_at_all_tells_to_read_a_longer_period() {
     let text = render(&lines, 1, 7, PLAIN);
     assert!(
         text.ends_with(
-            "1 rule needs human judgment: yourowneval rules\n\
+            "1 rule is not checked, because a script cannot check it: yourowneval rules\n\
              No rule was checked in the last 7 days. Use --days to read a longer period.\n"
         ),
         "{text}"
@@ -203,7 +203,7 @@ Last 30 days, 212 sessions
 
 2 of 50 means 2 breaks in 50 checks.
 A common check is not in your rule files. Claude was never told it.
-8 rules need human judgment.
+8 rules are not checked, because a script cannot check them.
 
 Made with yourowneval {}.
 ",

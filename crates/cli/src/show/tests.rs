@@ -49,6 +49,67 @@ fn the_match_is_red_in_color() {
     assert_eq!(text, "a \x1b[1;31mnpx\x1b[0m b");
 }
 
+const LONG_PATH: &str = "/home/me/projects/a-very-long-folder-name-for-the-company/backend/services/\
+                         server/handlers/api.go";
+
+#[test]
+fn a_long_path_is_cut_at_its_start_and_the_agent_is_kept() {
+    let text = path_snippet(&found("general-purpose: ", LONG_PATH, ""), PLAIN);
+    assert!(text.chars().count() <= WIDTH, "{text}");
+    assert!(text.starts_with("general-purpose: .../"), "{text}");
+    assert!(text.ends_with("/server/handlers/api.go"), "{text}");
+
+    let text = path_snippet(&found("", LONG_PATH, ""), PLAIN);
+    assert!(text.chars().count() <= WIDTH, "{text}");
+    assert!(text.starts_with(".../"), "{text}");
+    assert!(text.ends_with("/server/handlers/api.go"), "{text}");
+
+    // A short path stays whole, and a name that is long is still printed.
+    let name = "my-plugin:".repeat(8);
+    let text = path_snippet(&found(&format!("{name}: "), "/work/app/api.go", ""), PLAIN);
+    assert_eq!(text, format!("{name}: /work/app/api.go"));
+    let text = path_snippet(&found(&format!("{name}: "), LONG_PATH, ""), PLAIN);
+    assert!(text.starts_with(&format!("{name}: ...")), "{text}");
+    assert!(text.ends_with("/api.go"), "{text}");
+}
+
+#[test]
+fn a_break_of_a_rule_about_files_shows_the_end_of_the_path() {
+    let rules = parse(
+        r#"
+[[rule]]
+id = "go-by-go-expert"
+label = "Go files only by go-expert"
+type = "agent_files"
+files = ["*.go"]
+agents = ["go-expert"]
+
+[[rule]]
+id = "no-server"
+label = "No edit in server"
+type = "protected_files"
+files = ["server/**"]
+"#,
+    )
+    .unwrap()
+    .rules;
+    for (rule, before) in [(&rules[0], "general-purpose: "), (&rules[1], "")] {
+        let result = RuleResult {
+            rule,
+            merged: Vec::new(),
+            groups: BTreeMap::new(),
+            totals: BTreeMap::new(),
+            breaks: vec![found(before, LONG_PATH, "")],
+            loaded_main: true,
+            loaded_subagent: false,
+        };
+        let text = render(&result, 30, 10, PLAIN);
+        let line = text.lines().last().unwrap();
+        assert!(line.ends_with("/server/handlers/api.go"), "{line}");
+        assert!(line.starts_with(&format!("  {before}...")), "{line}");
+    }
+}
+
 const RULES: &str = r#"
 [[rule]]
 id = "no-em-dash"

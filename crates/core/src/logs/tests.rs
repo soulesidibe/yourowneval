@@ -101,7 +101,13 @@ fn source_of_a_subagent_in_a_deeper_folder() {
     let path = Path::new("/r/-work-app/s1/subagents/a/b/agent-x.jsonl");
     let source = Source::of(Path::new("/r"), path);
     assert_eq!(source.session.as_deref(), Some("s1"));
-    assert_eq!(source.subagent, Some(AgentId("a/b/agent-x.jsonl".into())));
+    assert_eq!(
+        source.subagent,
+        Some(AgentId {
+            path: "a/b/agent-x.jsonl".into(),
+            kind: None
+        })
+    );
 }
 
 #[test]
@@ -114,4 +120,23 @@ fn filter_keeps_needed_types_only() {
     assert!(!filter.may_need(br#"{"type":"attachment","attachment":{"type":"hook"}}"#));
     assert!(!filter.may_need(br#"{"type":"user","text":"say \"assistant\""}"#));
     assert!(!filter.may_need(br#"{"type":"progress"}"#));
+}
+
+#[test]
+fn the_name_of_an_agent_is_not_a_part_of_its_identity() {
+    use std::collections::HashSet;
+    let id = |kind: Option<&str>| AgentId {
+        path: "agent-x.jsonl".into(),
+        kind: kind.map(String::from),
+    };
+    assert_eq!(id(None), id(Some("go-expert")));
+    let set: HashSet<_> = [id(None), id(Some("go-expert"))].into_iter().collect();
+    assert_eq!(set.len(), 1);
+    assert_ne!(
+        id(None),
+        AgentId {
+            path: "agent-y.jsonl".into(),
+            kind: None
+        }
+    );
 }

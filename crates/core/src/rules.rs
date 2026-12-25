@@ -85,6 +85,39 @@ pub enum Check {
     /// One check is one edit with `Edit`, `Write`, `MultiEdit` or
     /// `NotebookEdit` of a file that the rule covers.
     CodeText(CodeRule),
+    /// One check is one edit with `Edit`, `Write`, `MultiEdit` or
+    /// `NotebookEdit` of a file that the rule covers, by any agent. It
+    /// counts for the main agent, which decides who does the work.
+    AgentFiles(AgentRule),
+}
+
+#[derive(Debug)]
+pub struct AgentRule {
+    pub files: Vec<FileGlob>,
+    pub except_files: Vec<FileGlob>,
+    /// The agents that may edit these files.
+    pub agents: Vec<String>,
+}
+
+impl AgentRule {
+    /// Whether an edit of the file at `path` is checked.
+    pub fn covers(&self, path: &str) -> bool {
+        self.files.iter().any(|g| g.matches(path))
+            && !self.except_files.iter().any(|g| g.matches(path))
+    }
+
+    /// Whether the agent named `kind` may edit the files. A plugin can
+    /// give its agents a prefix, so `go-expert` also allows
+    /// `my-plugin:go-expert`, but `my-plugin:go-expert` allows only itself.
+    pub fn allows(&self, kind: &str) -> bool {
+        self.agents.iter().any(|agent| {
+            kind == agent
+                || (!agent.contains(':')
+                    && kind
+                        .strip_suffix(agent.as_str())
+                        .is_some_and(|prefix| prefix.ends_with(':')))
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -122,6 +155,7 @@ impl Check {
             Check::CommitMessage(_) => "commit_message",
             Check::ReplyText(_) => "reply_text",
             Check::CodeText(_) => "code_text",
+            Check::AgentFiles(_) => "agent_files",
         }
     }
 
@@ -159,6 +193,17 @@ impl Check {
                         .map(|g| format!("except_files: {}", g.as_str())),
                 )
                 .chain(code.everywhere.then(|| "where: all".to_string()))
+                .collect(),
+            Check::AgentFiles(rule) => rule
+                .files
+                .iter()
+                .map(|g| format!("files: {}", g.as_str()))
+                .chain(
+                    rule.except_files
+                        .iter()
+                        .map(|g| format!("except_files: {}", g.as_str())),
+                )
+                .chain(rule.agents.iter().map(|a| format!("agents: {a}")))
                 .collect(),
         };
         patterns.sort_unstable();
@@ -313,9 +358,29 @@ impl std::error::Error for Error {}
 #[derive(Debug, Default)]
 pub struct RulesFile {
     pub rules: Vec<Rule>,
-    /// The texts of the rules that need human judgment.
+    /// The texts of the rules that a script cannot check, as saved. A text
+    /// can also be the text of a rule, when an older version could not
+    /// check it.
     pub judgment: Vec<String>,
     pub declined: Vec<Declined>,
+}
+
+impl RulesFile {
+    /// The rules that are not checked: the judgment texts that are not
+    /// also the text of a rule.
+    pub fn unchecked(&self) -> Vec<&str> {
+        let rules: Vec<String> = self
+            .rules
+            .iter()
+            .filter_map(|rule| rule.text.as_deref())
+            .map(crate::suggest::key)
+            .collect();
+        self.judgment
+            .iter()
+            .map(String::as_str)
+            .filter(|text| !rules.contains(&crate::suggest::key(text)))
+            .collect()
+    }
 }
 
 /// A suggestion that the user refused.
@@ -385,6 +450,7 @@ struct RawRule {
     files: Option<Strings>,
     forbidden: Option<Strings>,
     except_files: Option<Strings>,
+    agents: Option<Strings>,
     #[serde(rename = "where")]
     place: Option<Spanned<String>>,
 }
@@ -449,16 +515,17 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
             "protected_files" => &["files"],
             "commit_message" | "reply_text" => &["forbidden"],
             "code_text" => &["forbidden", "files"],
+            "agent_files" => &["files", "agents"],
             _ => {
                 return Err(invalid(
                     raw.kind.span(),
                     format!(
-                        "The type {kind} is not known. Use forbidden_command, protected_files, commit_message, reply_text or code_text."
+                        "The type {kind} is not known. Use forbidden_command, protected_files, commit_message, reply_text, code_text or agent_files."
                     ),
                 ));
             }
         };
-        let optional: &[&str] = if kind == "code_text" {
+        let optional: &[&str] = if kind == "code_text" || kind == "agent_files" {
             &["except_files"]
         } else {
             &[]
@@ -483,6 +550,7 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
             ("files", raw.files),
             ("forbidden", raw.forbidden),
             ("except_files", raw.except_files),
+            ("agents", raw.agents),
         ] {
             match option {
                 Some(option) if wanted.contains(&name) || optional.contains(&name) => {
@@ -522,6 +590,11 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
             "protected_files" => Check::ProtectedFiles(each(text, list("files"), FileGlob::new)?),
             "commit_message" => Check::CommitMessage(each(text, list("forbidden"), regex)?),
             "reply_text" => Check::ReplyText(each(text, list("forbidden"), regex)?),
+            "agent_files" => Check::AgentFiles(AgentRule {
+                files: each(text, list("files"), FileGlob::new)?,
+                except_files: each(text, list("except_files"), FileGlob::new)?,
+                agents: each(text, list("agents"), agent_name)?,
+            }),
             _ => Check::CodeText(CodeRule {
                 forbidden: each(text, list("forbidden"), regex)?,
                 files: each(text, list("files"), FileGlob::new)?,
@@ -584,6 +657,7 @@ pub fn rule_toml(
     let list = match kind {
         "forbidden_command" => "commands",
         "protected_files" => "files",
+        "agent_files" => "agents",
         _ => "forbidden",
     };
     let strings = |items: &[String]| {
@@ -598,11 +672,12 @@ pub fn rule_toml(
     if let Some(text) = text {
         out.push_str(&format!("text = {}\n", toml_string(text)));
     }
-    out.push_str(&format!(
-        "type = {}\n{list} = {}\n",
-        toml_string(kind),
-        strings(patterns)
-    ));
+    out.push_str(&format!("type = {}\n", toml_string(kind)));
+    let patterns = format!("{list} = {}\n", strings(patterns));
+    // The agents come after the files that they may edit.
+    if kind != "agent_files" {
+        out.push_str(&patterns);
+    }
     if let Some(scope) = scope {
         out.push_str(&format!("files = {}\n", strings(&scope.files)));
         if !scope.except_files.is_empty() {
@@ -615,10 +690,13 @@ pub fn rule_toml(
             out.push_str("where = \"all\"\n");
         }
     }
+    if kind == "agent_files" {
+        out.push_str(&patterns);
+    }
     out
 }
 
-/// The `rules.toml` text of a rule that needs human judgment.
+/// The `rules.toml` text of a rule that a script cannot check.
 pub fn judgment_toml(text: &str) -> String {
     format!("[[judgment]]\ntext = {}\n", toml_string(text))
 }
@@ -769,6 +847,13 @@ fn each<T>(
         .iter()
         .map(|item| make(item.get_ref()).map_err(|reason| invalid(text, item.span(), reason)))
         .collect()
+}
+
+fn agent_name(text: &str) -> Result<String, String> {
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return Err("The name of an agent cannot be empty or have a space.".to_string());
+    }
+    Ok(text.to_string())
 }
 
 fn regex(text: &str) -> Result<Regex, String> {

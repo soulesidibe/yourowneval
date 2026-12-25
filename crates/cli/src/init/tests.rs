@@ -55,7 +55,7 @@ fn the_answers_become_entries_of_rules_toml() {
     assert!(out.contains("Suggestion 2 of 2\n"), "{out}");
     assert_eq!(
         entries.summary(),
-        "Saved in rules.toml: 1 rule to check, 1 rule that needs human judgment, 1 refused suggestion."
+        "Saved in rules.toml: 1 rule to check, 1 rule that is not checked, 1 refused suggestion."
     );
 }
 
@@ -122,7 +122,10 @@ fn judgment_output(short_list: bool) -> String {
 #[test]
 fn a_terminal_shows_the_first_ten_judgment_rules() {
     let out = judgment_output(true);
-    assert!(out.contains("12 rules need human judgment"), "{out}");
+    assert!(
+        out.contains("12 rules cannot be checked by a script. They are kept in a list."),
+        "{out}"
+    );
     assert!(
         out.contains("- Never use global state number 10.\n"),
         "{out}"
@@ -134,7 +137,10 @@ fn a_terminal_shows_the_first_ten_judgment_rules() {
 #[test]
 fn without_a_terminal_every_judgment_rule_is_printed() {
     let out = judgment_output(false);
-    assert!(out.contains("12 rules need human judgment"), "{out}");
+    assert!(
+        out.contains("12 rules cannot be checked by a script. They are kept in a list."),
+        "{out}"
+    );
     assert!(
         out.contains("- Never use global state number 12.\n"),
         "{out}"
