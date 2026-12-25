@@ -84,7 +84,7 @@ fn each_wrong_value_gives_its_line_and_reason() {
         (
             rule("type = \"nope\"\ncommands = [\"npx\"]"),
             4,
-            "The type nope is not known. Use forbidden_command, protected_files, commit_message, reply_text, code_text or agent_files.",
+            "The type nope is not known. Use forbidden_command, protected_files, commit_message, reply_text, code_text, agent_files or root_folder.",
         ),
         (
             rule("type = \"protected_files\""),
@@ -690,4 +690,122 @@ fn a_judgment_text_that_is_also_a_rule_text_is_not_a_rule_that_is_not_checked() 
     let file = parse(&text).unwrap();
     assert_eq!(file.judgment.len(), 2, "the file keeps both");
     assert_eq!(file.unchecked(), vec!["Keep functions short."]);
+}
+
+const ROOT_FOLDER: &str = r#"
+[[rule]]
+id = "run-from-root"
+label = "Run commands from the root"
+text = "Run commands from the repo root."
+type = "root_folder"
+
+[[rule]]
+id = "never-cd-into-packages"
+label = "Never cd into packages"
+text = "Never `cd` into `packages/`."
+type = "root_folder"
+folders = ["packages/**", "/work/shop/tools"]
+"#;
+
+#[test]
+fn reads_a_rule_of_root_folder() {
+    let file = parse(ROOT_FOLDER).unwrap();
+    assert_eq!(file.rules[0].check.kind(), "root_folder");
+    let Check::RootFolder(all) = &file.rules[0].check else {
+        panic!("wrong check: {:?}", file.rules[0].check);
+    };
+    assert!(all.covers("packages/app", "/work/shop/packages/app"));
+    assert!(all.covers("docs", "/work/shop/docs"));
+
+    let Check::RootFolder(some) = &file.rules[1].check else {
+        panic!("wrong check: {:?}", file.rules[1].check);
+    };
+    assert!(some.covers("packages", "/work/shop/packages"));
+    assert!(some.covers("packages/app", "/work/shop/packages/app"));
+    assert!(some.covers("packages/app/src", "/work/shop/packages/app/src"));
+    assert!(!some.covers("apps/web", "/work/shop/apps/web"));
+    assert!(!some.covers("packagesx", "/work/shop/packagesx"));
+    // A glob with a leading slash matches the whole path.
+    assert!(some.covers("tools", "/work/shop/tools"));
+    assert!(!some.covers("apps/tools", "/work/shop/apps/tools"));
+}
+
+#[test]
+fn a_wrong_rule_of_root_folder_gives_its_line_and_reason() {
+    let rule = |body: &str| {
+        format!("[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"root_folder\"\n{body}\n")
+    };
+    let cases = [
+        (rule("folders = []"), 5, "The list folders is empty."),
+        (
+            rule("files = [\"a/**\"]"),
+            5,
+            "A rule of type root_folder cannot have files.",
+        ),
+        (
+            rule("folders = [\"[a\"]"),
+            5,
+            "This glob is not valid: invalid range pattern.",
+        ),
+    ];
+    for (text, line, reason) in cases {
+        assert_eq!(invalid(&text), (line, reason.to_string()), "{text}");
+    }
+    // folders belongs to root_folder only.
+    let text = "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"protected_files\"\nfiles = [\"a\"]\nfolders = [\"b\"]\n";
+    assert_eq!(
+        invalid(text),
+        (
+            6,
+            "A rule of type protected_files cannot have folders.".to_string()
+        )
+    );
+}
+
+#[test]
+fn the_folders_are_part_of_a_root_check() {
+    let file = parse(ROOT_FOLDER).unwrap();
+    assert!(!file.rules[0].check.same_as(&file.rules[1].check));
+    assert_eq!(
+        file.rules[1].check.options(),
+        [
+            "root_folder",
+            "folders: /work/shop/tools",
+            "folders: packages/**"
+        ]
+    );
+}
+
+#[test]
+fn a_written_root_rule_reads_back_the_same() {
+    let all = rule_toml(
+        "run-from-root",
+        "Run commands from the root",
+        Some("Run commands from the repo root."),
+        "root_folder",
+        &[],
+        None,
+    );
+    assert_eq!(
+        all,
+        "[[rule]]\nid = \"run-from-root\"\nlabel = \"Run commands from the root\"\n\
+         text = \"Run commands from the repo root.\"\ntype = \"root_folder\"\n"
+    );
+    let some = rule_toml(
+        "never-cd-into-packages",
+        "Never cd into packages",
+        None,
+        "root_folder",
+        &["packages/**".to_string()],
+        None,
+    );
+    assert!(
+        some.ends_with("type = \"root_folder\"\nfolders = [\"packages/**\"]\n"),
+        "{some}"
+    );
+    assert_eq!(parse(&all).unwrap().rules[0].check.kind(), "root_folder");
+    assert_eq!(
+        parse(&some).unwrap().rules[0].check.options(),
+        ["root_folder", "folders: packages/**"]
+    );
 }

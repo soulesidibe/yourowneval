@@ -406,7 +406,7 @@ fn json_and_markdown_errors_go_to_the_standard_error() {
             &wrong,
             vec![],
             "Cannot use rules.toml. Line 4: The type forbidden is not known. \
-             Use forbidden_command, protected_files, commit_message, reply_text, code_text or agent_files.",
+             Use forbidden_command, protected_files, commit_message, reply_text, code_text, agent_files or root_folder.",
         ),
         (
             &file,
@@ -582,7 +582,7 @@ fn show_stops_on_a_wrong_rules_file() {
     assert_eq!(
         stderr(&output),
         "Cannot use rules.toml. Line 4: The type forbidden is not known. \
-         Use forbidden_command, protected_files, commit_message, reply_text, code_text or agent_files.\n"
+         Use forbidden_command, protected_files, commit_message, reply_text, code_text, agent_files or root_folder.\n"
     );
 }
 
@@ -1163,6 +1163,155 @@ fn a_refused_agent_rule_is_not_suggested_again() {
     let refused = format!(
         "{OLD_RULES}\n[[declined]]\ntext = \"Go files are written by the `go-expert` agent.\"\n"
     );
+    fs::write(home.path.join("eval/rules.toml"), &refused).unwrap();
+    let output = home.run(&["init", "--yes"]);
+    assert!(
+        stdout(&output)
+            .contains("No new rule to suggest. The rules that you confirmed are kept.\n"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(home.path.join("eval/rules.toml")).unwrap(),
+        refused
+    );
+}
+
+const ROOT_RULE: &str = "Run commands from the repo root.";
+
+/// A rules.toml of an older version, with the root rule saved as one that a
+/// script cannot check, and a rule for `cd` written by hand.
+const OLD_ROOT_RULES: &str = "[[judgment]]\n\
+                              text = \"Run commands from the repo root.\"\n\n\
+                              [[rule]]\nid = \"no-cd\"\nlabel = \"No cd\"\n\
+                              type = \"forbidden_command\"\ncommands = [\"cd\"]\n";
+
+/// A project in `shop/` of the home folder, and a session that loaded the
+/// root rule from its CLAUDE.md, then ran three Bash calls there.
+fn home_with_root_rule(name: &str) -> (FakeHome, String) {
+    let home = FakeHome::new(name);
+    let root = home.path.join("shop");
+    fs::create_dir_all(root.join("packages/app")).unwrap();
+    fs::create_dir_all(home.path.join("eval")).unwrap();
+    fs::write(home.path.join("eval/rules.toml"), OLD_ROOT_RULES).unwrap();
+    let project = home.path.join("claude/projects/-shop");
+    fs::create_dir_all(&project).unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let json = |text: &str| serde_json::to_string(text).unwrap();
+    let bash = |uuid: &str, hours: u64, command: &str| {
+        format!(
+            "{{\"type\":\"assistant\",\"uuid\":\"{uuid}\",\"timestamp\":\"{}\",\"sessionId\":\"s1\",\
+             \"cwd\":{},\"version\":\"2.1.340\",\"message\":{{\"model\":\"claude-opus-5-5\",\
+             \"content\":[{{\"type\":\"tool_use\",\"id\":\"t{uuid}\",\"name\":\"Bash\",\
+             \"input\":{{\"command\":{}}}}}]}}}}\n",
+            hours_ago(hours),
+            json(&root),
+            json(command),
+        )
+    };
+    let log = format!(
+        "{{\"type\":\"attachment\",\"uuid\":\"r1\",\"timestamp\":\"{}\",\"sessionId\":\"s1\",\
+         \"cwd\":{},\"attachment\":{{\"type\":\"instructions\",\"files\":[{{\"path\":{},\
+         \"type\":\"Project\",\"content\":\"- {ROOT_RULE}\\n\"}}]}}}}\n{}{}{}{}{}",
+        hours_ago(7),
+        json(&root),
+        json(&format!("{root}/CLAUDE.md")),
+        bash("a1", 6, &format!("cd {root}/packages/app && npm test")),
+        bash("a2", 5, "npm test"),
+        bash("a3", 4, &format!("cd {root} && npm run lint")),
+        // The home folder of this computer is read.
+        bash("a4", 3, "cd ~/shop/packages/app && npm test"),
+        bash("a5", 2, "cd ~/shop && npm test"),
+    );
+    fs::write(project.join("s1.jsonl"), log).unwrap();
+    (home, root)
+}
+
+#[test]
+fn a_root_rule_saved_by_an_older_version_is_suggested_and_counted() {
+    let (home, root) = home_with_root_rule("root-folder");
+    let output = home.run(&["init", "--yes"]);
+    assert_eq!(stderr(&output), "");
+    let text = stdout(&output);
+    assert!(
+        text.contains(
+            "\nSuggestion 1 of 1\nRule: Run commands from the repo root.\n\
+             Type: root_folder\n\
+             Looks for: Bash calls that cd into a folder below the root of the project\n\
+             Breaks in the last 30 days: 2 in 5 checks\n\
+             Label: Run commands from the root\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("Your rule no-cd also counts cd. Both rules now count cd.\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Saved in rules.toml: 1 rule to check.\n"),
+        "{text}"
+    );
+    assert_no_path(&home, &output);
+    let saved = fs::read_to_string(home.path.join("eval/rules.toml")).unwrap();
+    assert!(
+        saved.starts_with(OLD_ROOT_RULES),
+        "the old entries were changed"
+    );
+    assert!(
+        saved.ends_with(
+            "id = \"run-commands-from-the-root\"\nlabel = \"Run commands from the root\"\n\
+         text = \"Run commands from the repo root.\"\ntype = \"root_folder\"\n"
+        ),
+        "{saved}"
+    );
+
+    let report = run_ok(&home, &ALL);
+    assert!(
+        report.contains("  Run commands from the root  "),
+        "{report}"
+    );
+    let show = run_ok(&home, &["show", "run-commands-from-the-root"]);
+    assert!(show.contains("cd packages/app"), "{show}");
+    let card = home.path.join("card.png");
+    let mut outputs = vec![report, show];
+    for args in [
+        &["report", "--json", "--with-rule-text", "--days", "36500"][..],
+        &[
+            "report",
+            "--markdown",
+            "--with-rule-text",
+            "--days",
+            "36500",
+        ],
+        &["report", "--all"],
+        &[
+            "report",
+            "--card",
+            card.to_str().unwrap(),
+            "--days",
+            "36500",
+        ],
+        &["rules"],
+    ] {
+        outputs.push(run_ok(&home, args));
+    }
+    // No output and no saved file holds the path of the root.
+    let saved = snapshot(&home.path.join("eval"));
+    assert!(saved.len() > 1, "the totals were not saved");
+    let files = saved
+        .iter()
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned());
+    for text in outputs.into_iter().chain(files) {
+        for path in [root.as_str(), "/shop", &home.path.to_string_lossy()] {
+            assert!(!text.contains(path), "{path} is in: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_root_rule_is_not_suggested_again() {
+    let (home, _) = home_with_root_rule("root-folder-refused");
+    let refused = format!("{OLD_ROOT_RULES}\n[[declined]]\ntext = \"{ROOT_RULE}\"\n");
     fs::write(home.path.join("eval/rules.toml"), &refused).unwrap();
     let output = home.run(&["init", "--yes"]);
     assert!(

@@ -135,6 +135,7 @@ fn assistant_text_has_all_its_fields() {
             time: Timestamp::parse("2026-12-01T10:00:00.000Z").unwrap(),
             version: Some("2.1.330".into()),
             agent: Agent::Main,
+            cwd: None,
             kind: EventKind::Assistant {
                 model: "claude-opus-5-5".into(),
                 effort: Some("high".into()),
@@ -529,4 +530,31 @@ fn unreadable_folder_and_file_warn_without_their_path() {
         assert!(!message.contains("hushword"), "{message}");
         assert!(message.starts_with("Cannot read log "), "{message}");
     }
+}
+
+#[test]
+fn each_event_keeps_the_folder_of_the_shell() {
+    let dir = TempDir::new("cwd");
+    let lines = [
+        r#"{"type":"attachment","uuid":"u1","timestamp":"2026-12-01T10:00:00.000Z","sessionId":"s1","cwd":"/work/shop","attachment":{"type":"instructions","files":[]}}"#,
+        r#"{"type":"assistant","uuid":"u2","timestamp":"2026-12-01T10:01:00.000Z","sessionId":"s1","cwd":"/work/shop/packages","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}}]}}"#,
+        // No folder, or a folder that is not a text, is never an error.
+        r#"{"type":"assistant","uuid":"u3","timestamp":"2026-12-01T10:02:00.000Z","sessionId":"s1","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"ls"}}]}}"#,
+        r#"{"type":"assistant","uuid":"u4","timestamp":"2026-12-01T10:03:00.000Z","sessionId":"s1","cwd":7,"message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"ls"}}]}}"#,
+    ];
+    dir.write("-work-shop/s1.jsonl", &format!("{}\n", lines.join("\n")));
+    let logs = read(&dir.0, 30, at("2026-12-24T00:00:00Z")).unwrap();
+    assert_eq!(
+        logs.stats,
+        Stats {
+            files: 1,
+            ..Stats::default()
+        }
+    );
+    assert!(logs.warnings.is_empty());
+    let folders: Vec<Option<&str>> = logs.events.iter().map(|e| e.cwd.as_deref()).collect();
+    assert_eq!(
+        folders,
+        [Some("/work/shop"), Some("/work/shop/packages"), None, None]
+    );
 }

@@ -49,7 +49,8 @@ pub fn run(yes: bool, logs: Option<PathBuf>) -> Result<(), String> {
         }
     }
 
-    let mut plan = plan(&files, &existing, &events);
+    let home_folder = paths::home_folder();
+    let mut plan = plan(&files, &existing, &events, home_folder.as_deref());
     // The names of the subagents are in other files, read only when a
     // suggestion needs them to count its breaks.
     if plan
@@ -58,7 +59,12 @@ pub fn run(yes: bool, logs: Option<PathBuf>) -> Result<(), String> {
         .any(|p| p.suggestion.kind == suggest::AGENT_FILES)
     {
         if let Ok(read) = logs::read_with_agent_types(&root, DAYS, SystemTime::now()) {
-            plan = yourowneval_core::init::plan(&files, &existing, &read.events);
+            plan = yourowneval_core::init::plan(
+                &files,
+                &existing,
+                &read.events,
+                home_folder.as_deref(),
+            );
         }
     }
     let stdout = io::stdout();
@@ -184,6 +190,12 @@ fn decide(
                     &proposal.suggestion.patterns,
                     proposal.suggestion.scope.as_ref(),
                 ));
+                if let Some(id) = &proposal.cd_rule {
+                    writeln!(
+                        out,
+                        "Your rule {id} also counts cd. Both rules now count cd."
+                    )?;
+                }
             }
             Answer::No => {
                 entries.declined += 1;

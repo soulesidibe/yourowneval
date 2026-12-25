@@ -273,7 +273,7 @@ fn forbidden_command_breaks_once_per_call() {
     let dir = TempDir::new("command");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let npx = result(&results, "no-npx");
     // Main: c1 to c6, m1, m2, m3, m4, e5, e6 and w1. Subagent a: a1.
     assert_eq!(totals(npx), (14, 6, 0));
@@ -295,7 +295,7 @@ fn an_option_can_be_anywhere_after_the_first_words() {
     let dir = TempDir::new("no-verify");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let found = matched(result(&results, "no-npx"));
     assert!(found.contains(&"git commit -m Add x --no-verify"));
     assert!(!found.iter().any(|m| m.contains("Add y")));
@@ -306,7 +306,7 @@ fn a_refused_call_still_counts() {
     let dir = TempDir::new("refused");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     assert!(matched(result(&results, "no-npx")).contains(&"npx prettier --write ."));
 }
 
@@ -315,7 +315,7 @@ fn protected_files_counts_edits_only() {
     let dir = TempDir::new("files");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let env = result(&results, "no-env");
     // e1 to e4. The Bash calls e5 and e6 change .env but are not edits.
     assert_eq!(totals(env), (4, 2, 0));
@@ -327,7 +327,7 @@ fn commit_message_counts_each_commit() {
     let dir = TempDir::new("commit");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let wip = result(&results, "no-wip");
     // c3, c4, m1 and the two commits of m2. m3 cannot be read, m4 has no
     // message option.
@@ -340,7 +340,7 @@ fn reply_text_matches_code_blocks_too() {
     let dir = TempDir::new("reply");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let shouting = result(&results, "no-shouting");
     // t1 to t4 and a2. One text breaks at most once.
     assert_eq!(totals(shouting), (5, 3, 0));
@@ -354,7 +354,7 @@ fn a_rule_without_text_counts_in_every_session() {
     let dir = TempDir::new("no-text");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let dash = result(&results, "no-em-dash");
     assert_eq!(dash.rule.text, None);
     // t1 to t4, a2, b2 and h4.
@@ -368,7 +368,7 @@ fn a_rule_that_was_not_loaded_does_not_count() {
     let dir = TempDir::new("not-loaded");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     for id in ["no-npx", "no-env", "no-wip", "no-shouting"] {
         let result = result(&results, id);
         // Nothing from s2, from subagent b, or from before 09:00.
@@ -396,7 +396,7 @@ fn the_same_record_in_two_files_counts_once() {
     let dir = TempDir::new("copies");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     // Each copied record is a break of one rule. The totals above already
     // leave the copies out, and each break is listed once.
     for (id, breaks) in [
@@ -421,7 +421,7 @@ fn results_are_kept_by_week_model_and_agent() {
     let dir = TempDir::new("groups");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let npx = result(&results, "no-npx");
     let key = |week, model: &str, subagent| GroupKey {
         week: IsoWeek { year: 2026, week },
@@ -461,7 +461,7 @@ fn a_break_tells_the_time_model_session_and_matched_part() {
     let dir = TempDir::new("break");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let last = result(&results, "no-npx").breaks.last().unwrap();
     assert_eq!(
         last,
@@ -482,7 +482,7 @@ fn a_break_keeps_the_text_around_the_matched_part() {
     let dir = TempDir::new("context");
     let logs = write_logs(&dir);
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let around = |id: &str| -> Vec<(String, String, String)> {
         result(&results, id)
             .breaks
@@ -523,7 +523,7 @@ fn the_text_around_a_break_is_cut_at_a_character() {
     let now = Timestamp::parse(&time(2, "12:00")).unwrap();
     let logs = read(&dir.0, 30, UNIX_EPOCH + Duration::from_millis(now.0 as u64)).unwrap();
     let rules = rules();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let found = &result(&results, "no-em-dash").breaks[0];
     assert!(found.before.chars().all(|c| c == 'é'));
     assert!(found.after.chars().all(|c| c == 'ü'));
@@ -609,7 +609,7 @@ fn rules_with_the_same_check_are_counted_as_one() {
     let dir = TempDir::new("same");
     let logs = same_rule_logs(&dir);
     let rules = parse(SAME_RULES).unwrap().rules;
-    let results = check_merged(&rules, &logs.events);
+    let results = check_merged(&rules, &logs.events, None);
     let ids: Vec<Vec<&str>> = results
         .iter()
         .map(|r| {
@@ -634,7 +634,7 @@ fn rules_with_the_same_check_are_counted_as_one() {
     assert_eq!(matched(dash), ["\u{2014}", "\u{2014}"]);
 
     // Each alone, t1 counts for both rules.
-    let alone = check(&rules, &logs.events);
+    let alone = check(&rules, &logs.events, None);
     assert_eq!(totals(result(&alone, "no-em-dash")), (3, 1, 0));
     assert_eq!(totals(result(&alone, "never-em-dash")), (3, 2, 0));
 }
@@ -644,7 +644,7 @@ fn a_result_tells_which_agents_had_the_rule() {
     let dir = TempDir::new("seen");
     let logs = same_rule_logs(&dir);
     let rules = parse(SAME_RULES).unwrap().rules;
-    let results = check_merged(&rules, &logs.events);
+    let results = check_merged(&rules, &logs.events, None);
     assert!(results[0].loaded_main);
     assert!(!results[0].loaded_subagent);
 }
@@ -673,7 +673,7 @@ fn totals_of_the_period_count_a_session_over_two_weeks_once() {
     );
     let now = at(10, "12:00");
     let logs = read(&dir.0, 30, UNIX_EPOCH + Duration::from_millis(now.0 as u64)).unwrap();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     assert_eq!(results[0].groups.len(), 2);
     let key = AgentKey {
         model: "claude-opus-5-5".to_string(),

@@ -22,6 +22,16 @@ pub struct Command {
     /// One value for each word: the word holds an expansion, such as `$HOME`
     /// or `$(date)`, so its real value is not known.
     pub expanded: Vec<bool>,
+    /// One value for each word: the word starts with the home folder, as an
+    /// unquoted `~`, `$HOME` or `${HOME}`, and holds no other expansion.
+    pub home: Vec<bool>,
+    /// The subshells around the command, outermost first, each by a number
+    /// of its own in the call. `( ... )`, `$( ... )`, `<( ... )`, a
+    /// backtick and `bash -c` are subshells, so a `cd` in one ends with it.
+    pub subshells: Vec<usize>,
+    /// The command is in a `$( ... )`, `<( ... )` or backtick, so its output
+    /// is a value for another command.
+    pub in_value: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -60,6 +70,8 @@ struct Word {
     /// Starts with `NAME=` or `NAME+=` outside quotes.
     assign: bool,
     expanded: bool,
+    /// Starts with the home folder and holds no other expansion.
+    home: bool,
 }
 
 struct Heredoc {
@@ -82,6 +94,10 @@ struct Parser {
     /// Heredoc bodies read before their command was finished.
     orphans: Vec<(usize, String)>,
     partial: bool,
+    /// The subshells around the current position, outermost first.
+    subshells: Vec<usize>,
+    next_subshell: usize,
+    in_value: bool,
 }
 
 impl Parser {
@@ -97,6 +113,9 @@ impl Parser {
             pending: Vec::new(),
             orphans: Vec::new(),
             partial: false,
+            subshells: Vec::new(),
+            next_subshell: 0,
+            in_value: false,
         }
     }
 
@@ -330,11 +349,15 @@ impl Parser {
         if start >= words.len() {
             return;
         }
-        let (words, expanded): (Vec<String>, Vec<bool>) = words
-            .into_iter()
-            .skip(start)
-            .map(|w| (w.text, w.expanded))
-            .unzip();
+        let mut texts = Vec::new();
+        let mut expanded = Vec::new();
+        let mut home = Vec::new();
+        for word in words.into_iter().skip(start) {
+            texts.push(word.text);
+            expanded.push(word.expanded);
+            home.push(word.home);
+        }
+        let words = texts;
         let script = shell_script(&words).map(str::to_owned);
         self.commands.insert(
             slot,
@@ -343,18 +366,26 @@ impl Parser {
                 heredoc,
                 writes,
                 expanded,
+                home,
+                subshells: self.subshells.clone(),
+                in_value: self.in_value,
             },
         );
         self.ids.insert(slot, id);
         if let Some(script) = script {
-            self.sub_parse(&script);
+            self.sub_parse(&script, false);
         }
     }
 
     /// Reads text that is code of its own, like a backtick or `bash -c`.
-    fn sub_parse(&mut self, text: &str) {
+    fn sub_parse(&mut self, text: &str, value: bool) {
         let mut sub = Parser::new(text, self.depth + 1);
+        sub.subshells = self.subshells.clone();
+        sub.subshells.push(self.next_subshell);
+        sub.next_subshell = self.next_subshell + 1;
+        sub.in_value = self.in_value || value;
         sub.run();
+        self.next_subshell = sub.next_subshell;
         self.partial |= sub.partial;
         // These commands are complete, so no heredoc must find them.
         self.ids
@@ -367,6 +398,8 @@ impl Parser {
         self.pos += 1;
         let close = if end == End::Paren {
             self.parens += 1;
+            self.subshells.push(self.next_subshell);
+            self.next_subshell += 1;
             ')'
         } else {
             '}'
@@ -374,6 +407,7 @@ impl Parser {
         self.list(end);
         if end == End::Paren {
             self.parens -= 1;
+            self.subshells.pop();
         }
         if self.peek() == Some(close) {
             self.pos += 1;
@@ -495,6 +529,14 @@ impl Parser {
         let mut expanded = false;
         // The text so far can be a variable name.
         let mut name = true;
+        // A home folder as `$HOME` counts as an expansion, as before, but
+        // not as one that hides the value.
+        let home = self.home(&mut text);
+        if let Some((dollar, rest)) = home {
+            name = false;
+            plain &= !dollar;
+            expanded = rest;
+        }
         while let Some(c) = self.peek() {
             match c {
                 ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | ')' => break,
@@ -568,12 +610,60 @@ impl Parser {
                 name = false;
             }
         }
+        let (home, expanded) = match home {
+            Some((dollar, _)) => (!expanded, expanded || dollar),
+            None => (false, expanded),
+        };
         Word {
             text,
             plain,
             assign,
             expanded,
+            home,
         }
+    }
+
+    /// Reads the home folder at the start of a word: `~` without quotes and
+    /// before `/` or the end of the word, or `$HOME` or `${HOME}`, also in
+    /// double quotes. Gives whether it is a variable and whether the rest of
+    /// the quotes holds an expansion, or `None`.
+    fn home(&mut self, text: &mut String) -> Option<(bool, bool)> {
+        let ends = |c: Option<char>| {
+            c.is_none_or(|c| {
+                matches!(
+                    c,
+                    '/' | ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | ')' | '<' | '>'
+                )
+            })
+        };
+        if self.peek() == Some('~') && ends(self.peek_at(1)) {
+            text.push('~');
+            self.pos += 1;
+            return Some((false, false));
+        }
+        let quoted = self.peek() == Some('"');
+        let start = self.pos + usize::from(quoted);
+        let starts_with = |word: &str| {
+            word.chars()
+                .enumerate()
+                .all(|(at, c)| self.chars.get(start + at) == Some(&c))
+        };
+        let name = if starts_with("${HOME}") {
+            "${HOME}"
+        } else if starts_with("$HOME")
+            && !self
+                .chars
+                .get(start + 5)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+        {
+            "$HOME"
+        } else {
+            return None;
+        };
+        text.push_str(name);
+        self.pos = start + name.len();
+        let rest = quoted && self.double_quoted(text);
+        Some((true, rest))
     }
 
     fn single_quoted(&mut self, text: &mut String) {
@@ -717,7 +807,10 @@ impl Parser {
     fn substitution(&mut self) -> (String, bool) {
         let start = self.pos - 1;
         let first = self.commands.len();
+        let outer = self.in_value;
+        self.in_value = true;
         self.group(End::Paren);
+        self.in_value = outer;
         // Claude writes commit messages as `"$(cat <<'EOF' ... EOF)"`.
         if self.commands.len() == first + 1 && self.commands[first].words == ["cat"] {
             if let Some(body) = &self.commands[first].heredoc {
@@ -762,7 +855,7 @@ impl Parser {
                 }
             }
         }
-        self.sub_parse(&inner);
+        self.sub_parse(&inner, true);
         self.chars[start..self.pos].iter().collect()
     }
 

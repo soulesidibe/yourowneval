@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use yourowneval_core::check::check;
 use yourowneval_core::logs::{self, Event};
+use yourowneval_core::paths;
 use yourowneval_core::rules::{self, Rule};
 use yourowneval_core::totals::{self, AgentKind, RuleTotals, Saved};
 
@@ -21,7 +22,10 @@ const WEEK_CHECKS: usize = 20;
 /// Adds the weeks of `events` to `totals.json`. The report is still right
 /// when the totals cannot be saved, so a problem is only told.
 pub fn save(tool_home: &Path, rules: &[Rule], events: &[Event]) {
-    match totals::save(tool_home, &check(rules, events)) {
+    match totals::save(
+        tool_home,
+        &check(rules, events, paths::home_folder().as_deref()),
+    ) {
         Ok(saved) => tell(&saved),
         Err(error) => eprintln!("{error}"),
     }
@@ -60,7 +64,11 @@ pub fn run(days: u32, root: &Path, tool_home: &Path, style: Style) -> Result<Str
         Err(logs::Error::MissingFolder) => Vec::new(),
         Err(error) => return Err(error.to_string()),
     };
-    let saved = totals::save(tool_home, &check(&file.rules, &events)).map_err(|e| e.to_string())?;
+    let saved = totals::save(
+        tool_home,
+        &check(&file.rules, &events, paths::home_folder().as_deref()),
+    )
+    .map_err(|e| e.to_string())?;
     tell(&saved);
     Ok(render(&file.rules, &saved.totals.rules, style))
 }

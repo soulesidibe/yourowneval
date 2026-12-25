@@ -7,6 +7,7 @@ pub mod init;
 pub mod loaded;
 pub mod logs;
 pub mod paths;
+pub mod root;
 pub mod rules;
 pub mod shell;
 pub mod suggest;

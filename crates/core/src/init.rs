@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use crate::check::check;
 use crate::logs::Event;
-use crate::rules::{self, Declined, RulesFile};
+use crate::rules::{self, Check, Declined, RulesFile};
 use crate::suggest::{self, Suggestion, Verdict};
 
 /// A check to suggest, with what it found in the logs of the period.
@@ -18,6 +18,9 @@ pub struct Proposal {
     pub suggestion: Suggestion,
     pub checks: usize,
     pub breaks: usize,
+    /// For a `root_folder` check, the id of a saved `forbidden_command` rule
+    /// for `cd` with the same text or no text, which also counts `cd`.
+    pub cd_rule: Option<String>,
 }
 
 #[derive(Debug)]
@@ -64,14 +67,23 @@ pub const COMMON: [Common; 3] = [
 ];
 
 /// Reads the rule files, in order, and tells what to suggest. `events` are
-/// the events of the period, used to count the breaks of each suggestion.
-pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
-    let mut known: HashSet<String> = existing
-        .rules
-        .iter()
-        .filter_map(|rule| rule.text.as_deref())
-        .map(suggest::key)
-        .collect();
+/// the events of the period, used to count the breaks of each suggestion,
+/// and `home` the home folder of this computer.
+pub fn plan(files: &[String], existing: &RulesFile, events: &[Event], home: Option<&str>) -> Plan {
+    // A `forbidden_command` rule for `cd` may be a rule about the root
+    // written by hand, so its text does not hide a `root_folder` check.
+    let mut cd_rules: Vec<(Option<String>, &str)> = Vec::new();
+    let mut known = HashSet::new();
+    for rule in &existing.rules {
+        let key = rule.text.as_deref().map(suggest::key);
+        match &rule.check {
+            Check::ForbiddenCommand(commands) if commands.iter().any(|c| c.program() == "cd") => {
+                cd_rules.push((key, &rule.id));
+            }
+            _ => known.extend(key),
+        }
+    }
+    let cd_texts: HashSet<String> = cd_rules.iter().filter_map(|(k, _)| k.clone()).collect();
     // A text saved as one that a script cannot check is asked again when
     // this version can check it, as an older version could not.
     let judged: HashSet<String> = existing.judgment.iter().map(|t| suggest::key(t)).collect();
@@ -96,7 +108,7 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
             let suggestions = match suggest::classify_in(&text, langs) {
                 Verdict::NotARule => continue,
                 Verdict::Judgment => {
-                    if !known.contains(&key) && !judged.contains(&key) {
+                    if !known.contains(&key) && !cd_texts.contains(&key) && !judged.contains(&key) {
                         judgment.push(text);
                     }
                     continue;
@@ -107,7 +119,12 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
             checkable = true;
             if !known.contains(&key) {
                 let text = suggest::without_checkbox(&text);
-                found.extend(suggestions.into_iter().map(|s| (Some(text.to_string()), s)));
+                found.extend(
+                    suggestions
+                        .into_iter()
+                        .filter(|s| s.kind == suggest::ROOT_FOLDER || !cd_texts.contains(&key))
+                        .map(|s| (Some(text.to_string()), s)),
+                );
             }
         }
     }
@@ -150,6 +167,15 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
         // the rule one that needs human judgment.
         match rules::parse(&toml).map(|file| file.rules.into_iter().next()) {
             Ok(Some(rule)) => {
+                let cd_rule = (suggestion.kind == suggest::ROOT_FOLDER)
+                    .then(|| {
+                        let key = text.as_deref().map(suggest::key);
+                        cd_rules
+                            .iter()
+                            .find(|(saved, _)| saved.is_none() || *saved == key)
+                            .map(|(_, id)| id.to_string())
+                    })
+                    .flatten();
                 ids.insert(id.clone());
                 parsed.push(rule);
                 proposals.push(Proposal {
@@ -158,12 +184,13 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event]) -> Plan {
                     suggestion,
                     checks: 0,
                     breaks: 0,
+                    cd_rule,
                 });
             }
             _ => judgment.extend(text),
         }
     }
-    for (proposal, result) in proposals.iter_mut().zip(check(&parsed, events)) {
+    for (proposal, result) in proposals.iter_mut().zip(check(&parsed, events, home)) {
         for counts in result.groups.values() {
             proposal.checks += counts.checks;
             proposal.breaks += counts.breaks;

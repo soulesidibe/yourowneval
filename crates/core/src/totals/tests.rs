@@ -166,7 +166,7 @@ fn run(folder: &Folder, rules: &str) -> Result<Saved, Error> {
     fs::write(logs_dir.join("s1.jsonl"), LOG).unwrap();
     let logs = read(&folder.0.join("logs"), 36_500, std::time::SystemTime::now()).unwrap();
     let file = parse(rules).unwrap();
-    save(&folder.0, &check(&file.rules, &logs.events))
+    save(&folder.0, &check(&file.rules, &logs.events, None))
 }
 
 #[test]
@@ -273,7 +273,7 @@ fn two_runs_at_the_same_time_lose_no_week() {
                 )
                 .unwrap();
                 let file = parse(RULES).unwrap();
-                save(&path, &check(&file.rules, &logs.events)).unwrap();
+                save(&path, &check(&file.rules, &logs.events, None)).unwrap();
             })
         })
         .collect();

@@ -89,6 +89,28 @@ pub enum Check {
     /// `NotebookEdit` of a file that the rule covers, by any agent. It
     /// counts for the main agent, which decides who does the work.
     AgentFiles(AgentRule),
+    /// One check is one Bash call. A `cd` into a folder below the root
+    /// breaks the rule.
+    RootFolder(RootRule),
+}
+
+#[derive(Debug)]
+pub struct RootRule {
+    /// The folders below the root that count. Empty when all of them count.
+    pub folders: Vec<FileGlob>,
+}
+
+impl RootRule {
+    /// Whether a `cd` into this folder below the root counts. `relative` is
+    /// the path from the root, with `/`, and `absolute` the whole path.
+    pub fn covers(&self, relative: &str, absolute: &str) -> bool {
+        // `packages/**` also matches the folder `packages` itself.
+        self.folders.is_empty()
+            || self.folders.iter().any(|glob| {
+                let path = if glob.anchored { absolute } else { relative };
+                glob.matches(path) || glob.matches(&format!("{path}/"))
+            })
+    }
 }
 
 #[derive(Debug)]
@@ -156,6 +178,7 @@ impl Check {
             Check::ReplyText(_) => "reply_text",
             Check::CodeText(_) => "code_text",
             Check::AgentFiles(_) => "agent_files",
+            Check::RootFolder(_) => "root_folder",
         }
     }
 
@@ -204,6 +227,11 @@ impl Check {
                         .map(|g| format!("except_files: {}", g.as_str())),
                 )
                 .chain(rule.agents.iter().map(|a| format!("agents: {a}")))
+                .collect(),
+            Check::RootFolder(rule) => rule
+                .folders
+                .iter()
+                .map(|g| format!("folders: {}", g.as_str()))
                 .collect(),
         };
         patterns.sort_unstable();
@@ -255,6 +283,11 @@ impl CommandPattern {
         })
     }
 
+    /// The program that the command runs, like `git`.
+    pub fn program(&self) -> &str {
+        self.first.first().map_or("", String::as_str)
+    }
+
     /// Whether a simple command, given by its words, is this command. The
     /// program can be given with its folder, like `/usr/local/bin/npx`.
     ///
@@ -295,6 +328,7 @@ impl CommandPattern {
 #[derive(Debug)]
 pub struct FileGlob {
     pattern: glob::Pattern,
+    /// Starts with `/`.
     anchored: bool,
 }
 
@@ -451,6 +485,7 @@ struct RawRule {
     forbidden: Option<Strings>,
     except_files: Option<Strings>,
     agents: Option<Strings>,
+    folders: Option<Strings>,
     #[serde(rename = "where")]
     place: Option<Spanned<String>>,
 }
@@ -516,19 +551,20 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
             "commit_message" | "reply_text" => &["forbidden"],
             "code_text" => &["forbidden", "files"],
             "agent_files" => &["files", "agents"],
+            "root_folder" => &[],
             _ => {
                 return Err(invalid(
                     raw.kind.span(),
                     format!(
-                        "The type {kind} is not known. Use forbidden_command, protected_files, commit_message, reply_text, code_text or agent_files."
+                        "The type {kind} is not known. Use forbidden_command, protected_files, commit_message, reply_text, code_text, agent_files or root_folder."
                     ),
                 ));
             }
         };
-        let optional: &[&str] = if kind == "code_text" || kind == "agent_files" {
-            &["except_files"]
-        } else {
-            &[]
+        let optional: &[&str] = match kind {
+            "code_text" | "agent_files" => &["except_files"],
+            "root_folder" => &["folders"],
+            _ => &[],
         };
         if let Some(place) = &raw.place {
             if kind != "code_text" {
@@ -551,6 +587,7 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
             ("forbidden", raw.forbidden),
             ("except_files", raw.except_files),
             ("agents", raw.agents),
+            ("folders", raw.folders),
         ] {
             match option {
                 Some(option) if wanted.contains(&name) || optional.contains(&name) => {
@@ -594,6 +631,9 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
                 files: each(text, list("files"), FileGlob::new)?,
                 except_files: each(text, list("except_files"), FileGlob::new)?,
                 agents: each(text, list("agents"), agent_name)?,
+            }),
+            "root_folder" => Check::RootFolder(RootRule {
+                folders: each(text, list("folders"), FileGlob::new)?,
             }),
             _ => Check::CodeText(CodeRule {
                 forbidden: each(text, list("forbidden"), regex)?,
@@ -658,6 +698,7 @@ pub fn rule_toml(
         "forbidden_command" => "commands",
         "protected_files" => "files",
         "agent_files" => "agents",
+        "root_folder" => "folders",
         _ => "forbidden",
     };
     let strings = |items: &[String]| {
@@ -673,7 +714,13 @@ pub fn rule_toml(
         out.push_str(&format!("text = {}\n", toml_string(text)));
     }
     out.push_str(&format!("type = {}\n", toml_string(kind)));
-    let patterns = format!("{list} = {}\n", strings(patterns));
+    // The folders of a root rule are optional: without them, every folder
+    // counts.
+    let patterns = if kind == "root_folder" && patterns.is_empty() {
+        String::new()
+    } else {
+        format!("{list} = {}\n", strings(patterns))
+    };
     // The agents come after the files that they may edit.
     if kind != "agent_files" {
         out.push_str(&patterns);

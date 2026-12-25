@@ -12,6 +12,7 @@ fn rules_loaded(content: &str) -> Event {
         time: Timestamp(1_000),
         version: None,
         agent: Agent::Main,
+        cwd: None,
         kind: EventKind::RulesLoaded {
             files: vec![RuleFile {
                 path: "/work/app/CLAUDE.md".to_string(),
@@ -28,6 +29,7 @@ fn bash(command: &str, time: i64) -> Event {
         time: Timestamp(time),
         version: None,
         agent: Agent::Main,
+        cwd: None,
         kind: EventKind::Assistant {
             model: "claude-opus-5-5".to_string(),
             effort: None,
@@ -57,7 +59,7 @@ fn suggests_checks_and_keeps_judgment_rules_with_the_breaks_of_the_period() {
         bash("npx create-thing", 2_000),
         bash("pnpm test", 3_000),
     ];
-    let plan = plan(&[PROJECT.to_string()], &RulesFile::default(), &events);
+    let plan = plan(&[PROJECT.to_string()], &RulesFile::default(), &events, None);
     assert!(!plan.nothing_checkable);
     let found: Vec<(&str, &str, usize, usize)> = plan
         .proposals
@@ -85,6 +87,7 @@ fn the_same_rule_in_two_files_is_suggested_once() {
         &[user.to_string(), PROJECT.to_string()],
         &RulesFile::default(),
         &[],
+        None,
     );
     let texts: Vec<Option<&str>> = plan.proposals.iter().map(|p| p.text.as_deref()).collect();
     assert_eq!(
@@ -113,7 +116,7 @@ text = "never use global state"
 "#,
     )
     .unwrap();
-    let plan = plan(&[PROJECT.to_string()], &existing, &[]);
+    let plan = plan(&[PROJECT.to_string()], &existing, &[], None);
     let ids: Vec<&str> = plan.proposals.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, ["do-not-edit-files-in-dist"]);
     assert!(plan.judgment.is_empty());
@@ -128,7 +131,7 @@ text = "never use global state"
 }
 
 fn plan_again(existing: &RulesFile) -> yourowneval_core::init::Plan {
-    plan(&[PROJECT.to_string()], existing, &[])
+    plan(&[PROJECT.to_string()], existing, &[], None)
 }
 
 #[test]
@@ -143,14 +146,14 @@ forbidden = ["x"]
 "#,
     )
     .unwrap();
-    let plan = plan(&[PROJECT.to_string()], &existing, &[]);
+    let plan = plan(&[PROJECT.to_string()], &existing, &[], None);
     assert_eq!(plan.proposals[0].id, "never-use-npx-2");
 }
 
 #[test]
 fn only_judgment_rules_offer_the_common_checks() {
     let file = "Never use global state. Keep functions short.\n";
-    let plan = plan(&[file.to_string()], &RulesFile::default(), &[]);
+    let plan = plan(&[file.to_string()], &RulesFile::default(), &[], None);
     assert!(plan.nothing_checkable);
     assert_eq!(plan.judgment.len(), 2);
     let ids: Vec<&str> = plan.proposals.iter().map(|p| p.id.as_str()).collect();
@@ -164,7 +167,7 @@ fn no_rule_file_offers_the_common_checks_except_the_ones_known() {
     existing
         .declined
         .push(Declined::Id("no-em-dash".to_string()));
-    let plan = plan(&[], &existing, &[]);
+    let plan = plan(&[], &existing, &[], None);
     assert!(plan.nothing_checkable);
     let ids: Vec<&str> = plan.proposals.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, ["no-co-author", "no-no-verify"]);
@@ -180,7 +183,7 @@ fn a_task_list_gives_no_judgment_rule_and_keeps_its_checks() {
 - [ ] Never use npx
 - No desktop issue carries the `night` label.
 ";
-    let plan = plan(&[file.to_string()], &RulesFile::default(), &[]);
+    let plan = plan(&[file.to_string()], &RulesFile::default(), &[], None);
     let texts: Vec<Option<&str>> = plan.proposals.iter().map(|p| p.text.as_deref()).collect();
     assert_eq!(texts, [Some("Never use npx")]);
     assert_eq!(plan.judgment, ["Keep functions short."]);
@@ -189,7 +192,7 @@ fn a_task_list_gives_no_judgment_rule_and_keeps_its_checks() {
 #[test]
 fn one_checkable_sentence_of_an_item_gives_a_suggestion_with_the_whole_item() {
     let item = "Titles in sentence case. No em dashes or en dashes anywhere.";
-    let plan = plan(&[format!("- {item}\n")], &RulesFile::default(), &[]);
+    let plan = plan(&[format!("- {item}\n")], &RulesFile::default(), &[], None);
     assert_eq!(plan.proposals.len(), 1);
     let proposal = &plan.proposals[0];
     assert_eq!(proposal.text.as_deref(), Some(item));
@@ -203,7 +206,7 @@ fn one_checkable_sentence_of_an_item_gives_a_suggestion_with_the_whole_item() {
 #[test]
 fn a_long_rule_gets_a_short_label_and_keeps_its_whole_text() {
     let item = "Never add Claude Code co-authorship to git commits.";
-    let plan = plan(&[format!("- {item}\n")], &RulesFile::default(), &[]);
+    let plan = plan(&[format!("- {item}\n")], &RulesFile::default(), &[], None);
     assert_eq!(plan.proposals.len(), 1);
     let proposal = &plan.proposals[0];
     assert_eq!(proposal.suggestion.label, "No co-author line in commits");
@@ -217,7 +220,7 @@ fn a_long_rule_gets_a_short_label_and_keeps_its_whole_text() {
          text = \"{item}\"\ntype = \"commit_message\"\nforbidden = [\"(?im)^co-authored-by:\"]\n"
     ))
     .unwrap();
-    let again = yourowneval_core::init::plan(&[format!("- {item}\n")], &existing, &[]);
+    let again = yourowneval_core::init::plan(&[format!("- {item}\n")], &existing, &[], None);
     assert!(again.proposals.is_empty());
 }
 
@@ -236,7 +239,7 @@ fn a_saved_judgment_text_that_now_gives_a_check_is_suggested() {
          [[judgment]]\ntext = \"Keep functions short.\"\n",
     )
     .unwrap();
-    let plan = plan(&[DELEGATION.to_string()], &old, &[]);
+    let plan = plan(&[DELEGATION.to_string()], &old, &[], None);
     let found: Vec<(&str, &str, Option<&str>)> = plan
         .proposals
         .iter()
@@ -266,7 +269,148 @@ fn a_saved_judgment_text_that_now_gives_a_check_is_suggested() {
         ))
     ))
     .unwrap();
-    let again = yourowneval_core::init::plan(&[DELEGATION.to_string()], &refused, &[]);
+    let again = yourowneval_core::init::plan(&[DELEGATION.to_string()], &refused, &[], None);
     assert!(again.proposals.is_empty());
     assert_eq!(again.judgment, ["Keep functions short."]);
+}
+
+const ROOT_RULES: &str = "\
+- Run commands from the repo root.
+- Never `cd` into `packages/`.
+- Keep functions short.
+";
+
+#[test]
+fn a_saved_judgment_text_about_the_root_is_suggested_once() {
+    let old = parse(
+        "[[judgment]]\ntext = \"Run commands from the repo root.\"\n\n\
+         [[judgment]]\ntext = \"Keep functions short.\"\n",
+    )
+    .unwrap();
+    let plan = plan(&[ROOT_RULES.to_string()], &old, &[], None);
+    let found: Vec<(&str, &str, &str, Vec<String>)> = plan
+        .proposals
+        .iter()
+        .map(|p| {
+            (
+                p.id.as_str(),
+                p.suggestion.kind,
+                p.suggestion.label.as_str(),
+                p.suggestion.patterns.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "run-commands-from-the-root",
+                "root_folder",
+                "Run commands from the root",
+                vec![]
+            ),
+            (
+                "never-cd-into-packages",
+                "root_folder",
+                "Never cd into packages",
+                vec!["packages/**".to_string()]
+            ),
+        ]
+    );
+    assert!(plan.judgment.is_empty());
+
+    let refused = parse(&format!(
+        "[[judgment]]\ntext = \"Run commands from the repo root.\"\n\n{}\n{}",
+        yourowneval_core::rules::declined_toml(&Declined::Text(
+            "Run commands from the repo root.".to_string()
+        )),
+        yourowneval_core::rules::declined_toml(&Declined::Text(
+            "Never `cd` into `packages/`.".to_string()
+        ))
+    ))
+    .unwrap();
+    let again = yourowneval_core::init::plan(&[ROOT_RULES.to_string()], &refused, &[], None);
+    assert!(again.proposals.is_empty());
+    assert_eq!(again.judgment, ["Keep functions short."]);
+}
+
+fn cd_rules(existing: &str) -> Vec<(String, Option<String>)> {
+    let existing = parse(existing).unwrap();
+    plan(&[ROOT_RULES.to_string()], &existing, &[], None)
+        .proposals
+        .into_iter()
+        .map(|p| (p.id, p.cd_rule))
+        .collect()
+}
+
+#[test]
+fn a_rule_about_the_root_names_a_rule_for_cd_with_the_same_text_or_no_text() {
+    let none = r#"
+[[rule]]
+id = "no-cd"
+label = "No cd"
+type = "forbidden_command"
+commands = ["cd"]
+
+[[rule]]
+id = "no-npx"
+label = "No npx"
+type = "forbidden_command"
+commands = ["npx"]
+"#;
+    assert_eq!(
+        cd_rules(none),
+        [
+            (
+                "run-commands-from-the-root".to_string(),
+                Some("no-cd".to_string())
+            ),
+            (
+                "never-cd-into-packages".to_string(),
+                Some("no-cd".to_string())
+            ),
+        ]
+    );
+
+    // A rule for cd with the same text does not hide the suggestion. A rule
+    // for cd with another text is about something else.
+    let texts = r#"
+[[rule]]
+id = "no-cd-home"
+label = "No cd home"
+text = "Never cd to the home folder."
+type = "forbidden_command"
+commands = ["cd"]
+
+[[rule]]
+id = "stay"
+label = "Stay"
+text = "Never `cd` into `packages/`."
+type = "forbidden_command"
+commands = ["npx", "cd packages"]
+"#;
+    assert_eq!(
+        cd_rules(texts),
+        [
+            ("run-commands-from-the-root".to_string(), None),
+            (
+                "never-cd-into-packages".to_string(),
+                Some("stay".to_string())
+            ),
+        ]
+    );
+
+    // Another type with the same text still hides it.
+    let other = r#"
+[[rule]]
+id = "root-files"
+label = "Root files"
+text = "Never `cd` into `packages/`."
+type = "protected_files"
+files = ["packages/**"]
+"#;
+    assert_eq!(
+        cd_rules(other),
+        [("run-commands-from-the-root".to_string(), None)]
+    );
 }

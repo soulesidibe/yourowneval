@@ -95,7 +95,7 @@ fn outcome(options: &str, call: (&str, Value)) -> (usize, usize) {
     );
     let rules = parse(&rule(options)).unwrap().rules;
     let logs = dir.logs();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let counts = results[0].groups.values();
     counts.fold((0, 0), |(c, b), n| (c + n.checks, b + n.breaks))
 }
@@ -329,7 +329,7 @@ fn a_rule_that_was_not_loaded_does_not_count() {
     dir.write("-work-app/s2.jsonl", &[tool("other", "s2", call.0, call.1)]);
     let rules = parse(&rule(TS)).unwrap().rules;
     let logs = dir.logs();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     assert!(results[0].groups.is_empty());
 }
 
@@ -342,7 +342,7 @@ fn the_same_record_in_two_files_counts_once() {
     dir.write("-work-app/s2.jsonl", &lines);
     let rules = parse(&rule(TS)).unwrap().rules;
     let logs = dir.logs();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let counts: Vec<_> = results[0].groups.values().collect();
     assert_eq!((counts[0].checks, counts[0].breaks), (1, 1));
     assert_eq!(results[0].breaks.len(), 1);

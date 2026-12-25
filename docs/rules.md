@@ -5,7 +5,7 @@ This folder is `~/.yourowneval`, or the folder in `YOUROWNEVAL_HOME` when it
 is set. `yourowneval init` writes the file for you, and you can change it by
 hand. `yourowneval rules` lists what it holds.
 
-There are six types of rules. Each one is described below, with an example.
+There are seven types of rules. Each one is described below, with an example.
 
 ## The fields of a rule
 
@@ -26,7 +26,7 @@ commands = ["npx"]
   counts only when Claude had this text loaded. Spaces, new lines and list
   marks do not matter. Without `text`, the rule is a common check: it counts
   in every session, and the report says that Claude was never told it.
-- `type`: one of the six types below.
+- `type`: one of the seven types below.
 - `version`: the tool adds it. See [the weekly totals](totals.md).
 
 The other fields depend on the type.
@@ -210,6 +210,81 @@ agent, also when a subagent made the edit:
 by the `go-expert` agent." or "Do not edit files in `migrations/` yourself,
 use the `db-admin` agent." A sentence after it can only say it again, like
 "Use the Task tool." or "Do not edit them directly."
+
+## root_folder
+
+Commands that run from the root of the project. One check is one Bash
+call. A `cd` or a `pushd` into a folder below the root breaks the rule.
+
+```toml
+[[rule]]
+id = "run-from-root"
+label = "Run commands from the root"
+text = "Run commands from the repo root."
+type = "root_folder"
+folders = ["packages/**"]
+```
+
+- `folders` is optional. With it, only these folders below the root count.
+  Without it, all of them count. They are globs, as for `protected_files`.
+- `git -C packages/app status`, `npm --prefix packages/app test` and a path
+  as an argument are never breaks: they run from the root.
+
+The root is one folder for each call:
+
+- When the text of the rule comes from a rule file of the project, the root
+  is the folder of that file. For a file in `.claude/`, it is the folder
+  above `.claude`. When several rule files have the text, the deepest one
+  that holds the folder of the shell is used.
+- In all other cases, like a text in your user rule file, the root is the
+  first folder of the session. For a subagent, it is the first folder of
+  the session of the main agent.
+
+The folder of the shell before each call is in the field `cwd` of the log.
+Each `cd` of the call is read in order, from the folder that the one before
+it gave. A call gives one of these results:
+
+- Broken: a `cd` goes into a folder below the root, like
+  `cd packages/app && npm test`, `(cd packages/app && npm test)` or
+  `cd packages && cd ..`. A call is at most one break, and a known break
+  counts even when a later `cd` is not known.
+- Followed: all the commands of the call run at the root, like `npm test`
+  at the root, `cd /work/shop && npm test` or
+  `cd "$(git rev-parse --show-toplevel)" && npm test`.
+- Not a check: everything else. A call without `cd` when the shell is
+  already below the root is not a check, because the `cd` before it was the
+  break. A `cd` out of the project, `cd -`, `cd "$DIR"`, and a call whose
+  folder is not in the log are not checks, because the folder is not known.
+
+`~`, `~/work`, `$HOME`, `"$HOME/work"` and `${HOME}/work` are read as the
+home folder of this computer, and so is `cd` without a folder. `~name`,
+another variable and a quoted `"~/work"` are not the home folder. When the
+home folder is not known, such a call is not a check. No output holds the
+home folder.
+
+These folders below the root do not count:
+
+- A folder with a `.git` file or folder in it, or in a folder between it and
+  the root: another repository, a submodule or a worktree. The tool looks if
+  `.git` exists, and opens no file there.
+- A folder that does not exist now, as it may have been a worktree.
+
+A Windows path in the log and `/c/work/shop` in a command are the same
+folder. When the tool cannot tell, the call is not a check.
+
+`yourowneval show` prints the folder from the root, like `cd packages/app`.
+No output holds the whole path of the root.
+
+`yourowneval init` suggests this type for a text like "Run commands from
+the repo root.", "All commands must be run from the repo root.", "Never use
+`cd`. Run commands from the repo root.", "Keep the working directory at the
+repo root." or "Never `cd` into `packages/`.", which gives
+`folders = ["packages/**"]`. A marker at the start, like "IMPORTANT:" or
+"Note:", does not change the text. A text with a condition, an exception,
+another folder or one kind of command, like "Run git commands from the repo
+root.", is not suggested. When you already have a `forbidden_command`
+rule for `cd` with the same text or no text, `init` keeps it and tells you
+that both now count `cd`.
 
 ## Rules that are not checked
 

@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use yourowneval_core::check::{RuleResult, check, check_merged};
 use yourowneval_core::init::COMMON;
 use yourowneval_core::logs::{self, Event};
+use yourowneval_core::paths;
 use yourowneval_core::rules::{self, Check, Rule};
 
 use crate::{Style, card, json, number, plural};
@@ -94,7 +95,7 @@ pub fn run(
         Format::Json => {
             // One entry for each rule of rules.toml, so that a tool finds
             // each id, also when two rules check the same thing.
-            let results = check(&file.rules, &logs.events);
+            let results = check(&file.rules, &logs.events, paths::home_folder().as_deref());
             let input = json::Input {
                 days,
                 sessions,
@@ -113,7 +114,7 @@ pub fn run(
             light,
             yes,
         } => {
-            let results = check_merged(&file.rules, &logs.events);
+            let results = check_merged(&file.rules, &logs.events, paths::home_folder().as_deref());
             let card = card::Card::new(&results, days)?;
             return card::run(
                 &card,
@@ -131,7 +132,7 @@ pub fn run(
             );
         }
         Format::Markdown => {
-            let results = check_merged(&file.rules, &logs.events);
+            let results = check_merged(&file.rules, &logs.events, paths::home_folder().as_deref());
             let lines: Vec<Line> = results.iter().map(Line::new).collect();
             return Ok(markdown(
                 &lines,
@@ -157,7 +158,7 @@ pub fn run(
         out.push_str("Use --days to read a longer period, for example --days 90.\n");
         return Ok(out);
     }
-    let results = check_merged(&file.rules, &logs.events);
+    let results = check_merged(&file.rules, &logs.events, paths::home_folder().as_deref());
     let lines: Vec<Line> = results.iter().map(Line::new).collect();
     out.push_str(&render(&lines, file.unchecked().len(), days, style));
     Ok(out)

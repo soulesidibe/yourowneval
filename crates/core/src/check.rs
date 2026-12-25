@@ -13,6 +13,10 @@
 //! decides who does the work. So it counts when the main agent had the text
 //! loaded, and each edit, also by a subagent, counts for the main agent,
 //! with the model, effort and version of its last answer before the edit.
+//!
+//! A `root_folder` rule needs the root of each call: the folder of the
+//! project rule file that holds the rule, or else the first folder of the
+//! session, also for a subagent.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -21,7 +25,8 @@ use regex::Regex;
 use crate::code;
 use crate::loaded::Loaded;
 use crate::logs::{Agent, Block, Event, EventKind, IsoWeek, Timestamp, ToolInput};
-use crate::rules::{AgentRule, Check, CodeRule, CommandPattern, FileGlob, Rule};
+use crate::root::{self, Call, Disk};
+use crate::rules::{AgentRule, Check, CodeRule, CommandPattern, FileGlob, RootRule, Rule};
 use crate::shell;
 
 /// What one rule gave over all the events.
@@ -186,15 +191,20 @@ fn finish<K: Ord>(groups: BTreeMap<K, Group>) -> BTreeMap<K, Counts> {
 }
 
 /// Checks each rule alone against `events`, sorted by time as the reader
-/// gives them.
-pub fn check<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
-    check_sets(rules.iter().map(|rule| vec![rule]).collect(), events)
+/// gives them. `home` is the home folder of this computer, for a `cd ~` in
+/// a `root_folder` rule. It is never kept in a result.
+pub fn check<'a>(rules: &'a [Rule], events: &[Event], home: Option<&str>) -> Vec<RuleResult<'a>> {
+    check_sets(rules.iter().map(|rule| vec![rule]).collect(), events, home)
 }
 
 /// Same as [`check`], but rules with the same check, such as one rule
 /// written in two rule files with other words, give one result. The results
 /// keep the order of the first rule of each set.
-pub fn check_merged<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'a>> {
+pub fn check_merged<'a>(
+    rules: &'a [Rule],
+    events: &[Event],
+    home: Option<&str>,
+) -> Vec<RuleResult<'a>> {
     let mut sets: Vec<Vec<&Rule>> = Vec::new();
     for rule in rules {
         match sets
@@ -205,12 +215,29 @@ pub fn check_merged<'a>(rules: &'a [Rule], events: &[Event]) -> Vec<RuleResult<'
             None => sets.push(vec![rule]),
         }
     }
-    check_sets(sets, events)
+    check_sets(sets, events, home)
 }
 
 /// Each set holds one or more rules with the same check.
-fn check_sets<'a>(sets: Vec<Vec<&'a Rule>>, events: &[Event]) -> Vec<RuleResult<'a>> {
+fn check_sets<'a>(
+    sets: Vec<Vec<&'a Rule>>,
+    events: &[Event],
+    home: Option<&str>,
+) -> Vec<RuleResult<'a>> {
     let loaded = Loaded::new(events);
+    // The first folder of each session, only for a rule about the root.
+    let mut starts: HashMap<&str, &str> = HashMap::new();
+    if sets
+        .iter()
+        .any(|set| matches!(set[0].check, Check::RootFolder(_)))
+    {
+        for event in events {
+            if let Some(cwd) = &event.cwd {
+                starts.entry(&event.session).or_insert(cwd);
+            }
+        }
+    }
+    let mut disk = Disk::default();
     sets.into_iter()
         .map(|set| {
             let rule = set[0];
@@ -271,7 +298,23 @@ fn check_sets<'a>(sets: Vec<Vec<&'a Rule>>, events: &[Event]) -> Vec<RuleResult<
                     } else {
                         loaded_main = true;
                     }
-                    (own, subagent, outcomes(&rule.check, block))
+                    let outcomes = match &rule.check {
+                        Check::RootFolder(root_rule) => {
+                            let roots: Vec<&str> = rule_loaded
+                                .iter()
+                                .flatten()
+                                .flat_map(|loaded| {
+                                    loaded.roots(&event.session, &event.agent, event.time)
+                                })
+                                .collect();
+                            let start = starts.get(event.session.as_str()).copied();
+                            root_folder(root_rule, block, event, &roots, start, home, &mut disk)
+                                .into_iter()
+                                .collect()
+                        }
+                        check => outcomes(check, block),
+                    };
+                    (own, subagent, outcomes)
                 };
                 if outcomes.is_empty() {
                     continue;
@@ -395,6 +438,36 @@ fn agent_files(rule: &AgentRule, agent: &Agent, block: &Block) -> Option<Outcome
         matched: path.clone(),
         after: String::new(),
     }))
+}
+
+/// What one block gives for a `root_folder` rule: no outcome when it is not
+/// a Bash call, or when the call is not a check. `roots` are the roots of
+/// the project rule files that hold the rule, and `start` the first folder
+/// of the session.
+fn root_folder(
+    rule: &RootRule,
+    block: &Block,
+    event: &Event,
+    roots: &[&str],
+    start: Option<&str>,
+    home: Option<&str>,
+    disk: &mut Disk,
+) -> Option<Outcome> {
+    let Block::ToolCall(call) = block else {
+        return None;
+    };
+    let ToolInput::Bash { command } = &call.input else {
+        return None;
+    };
+    let cwd = event.cwd.as_deref();
+    let root = root::pick(roots, cwd).or(start)?;
+    match root::check_call(rule, command, cwd, root, home, disk) {
+        Call::Followed => Some(Outcome::Followed),
+        // Only the folder from the root is kept, never the text of the call,
+        // which can hold the whole path of the root.
+        Call::Broken(found) => Some(Outcome::Broken(Found::alone(found))),
+        Call::NotACheck => None,
+    }
 }
 
 /// What one edit gives for a `code_text` rule: no outcome when it is not a

@@ -16,6 +16,7 @@ use crate::rules::{CodeScope, WRAPPERS};
 
 mod agent;
 mod code;
+mod root;
 
 pub use code::Langs;
 
@@ -51,6 +52,7 @@ pub const COMMIT_MESSAGE: &str = "commit_message";
 pub const REPLY_TEXT: &str = "reply_text";
 pub const CODE_TEXT: &str = "code_text";
 pub const AGENT_FILES: &str = "agent_files";
+pub const ROOT_FOLDER: &str = "root_folder";
 
 /// The possible rules of a file: each list item and each sentence of the
 /// other text. Code blocks, headings, tables and comments are left out.
@@ -749,6 +751,9 @@ pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
     let raw = without_checkbox(raw);
     if !checkbox {
         if let Some(suggestion) = agent::suggestion(raw) {
+            return Verdict::Check(suggestion);
+        }
+        if let Some(suggestion) = root::suggestion(raw) {
             return Verdict::Check(suggestion);
         }
     }

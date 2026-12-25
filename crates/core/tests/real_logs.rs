@@ -77,7 +77,7 @@ fn checks_five_code_rules_on_the_real_logs() {
     let logs = read(&root, 36_500, SystemTime::now()).unwrap();
     let rules = parse(CODE_RULES).unwrap().rules;
     let start = Instant::now();
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let seconds = start.elapsed().as_secs_f64();
     let checks: usize = results
         .iter()

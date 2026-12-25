@@ -13,7 +13,8 @@
 //!   ignored without a warning. One line can be several megabytes.
 //! - Common fields: `uuid`, `timestamp` (RFC 3339), `sessionId`, `version`,
 //!   `isSidechain`. Short records can miss `sessionId`, `version` and
-//!   `isSidechain`, so the session then comes from the path.
+//!   `isSidechain`, so the session then comes from the path. Most records
+//!   have `cwd`, the folder of the shell before the record.
 //! - The same record can be in more than one file, for example after a
 //!   resumed session, with the same `uuid`. An assistant record is counted
 //!   once.
@@ -74,6 +75,8 @@ pub struct Event {
     /// Version of Claude Code that wrote the record.
     pub version: Option<String>,
     pub agent: Agent,
+    /// The folder of the shell before the record, when the log has it.
+    pub cwd: Option<String>,
     pub kind: EventKind,
 }
 
@@ -830,6 +833,9 @@ struct RawRecord {
     #[serde(default)]
     is_sidechain: bool,
     effort: Option<String>,
+    // Any value, so that a folder in another form never makes the record
+    // unreadable.
+    cwd: Option<Value>,
     message: Option<RawMessage>,
     attachment: Option<Value>,
 }
@@ -884,11 +890,13 @@ fn parse_line(line: &[u8], source: &Source) -> Result<Parsed, Damaged> {
         return Ok(Parsed::unknown());
     };
     let agent = source.agent(raw.is_sidechain);
+    let cwd = raw.cwd.as_ref().and_then(Value::as_str).map(String::from);
     let event = |kind| Event {
         session: session.clone(),
         time,
         version: raw.version.clone(),
         agent: agent.clone(),
+        cwd: cwd.clone(),
         kind,
     };
 

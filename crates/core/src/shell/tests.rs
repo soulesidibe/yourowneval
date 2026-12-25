@@ -6,6 +6,9 @@ fn cmd(words: &[&str]) -> Command {
         heredoc: None,
         writes: Vec::new(),
         expanded: vec![false; words.len()],
+        home: vec![false; words.len()],
+        subshells: Vec::new(),
+        in_value: false,
     }
 }
 
@@ -388,7 +391,13 @@ fn table_gives_the_expected_commands() {
     let mut failures = Vec::new();
     for (text, commands, partial) in table {
         let expected = Commands { commands, partial };
-        let found = split(text);
+        let mut found = split(text);
+        // The subshells and the home folder have their own tests.
+        for command in &mut found.commands {
+            command.subshells.clear();
+            command.in_value = false;
+            command.home = vec![false; command.words.len()];
+        }
         if found != expected {
             failures.push(format!(
                 "text: {text:?}\n  expected: {expected:?}\n  found:    {found:?}"
@@ -454,4 +463,100 @@ fn nested_backticks_stop_without_overflow() {
     let found = split(&text);
     assert!(!found.partial);
     assert_eq!(found.commands.len(), 13);
+}
+
+/// The first word of each command, with its subshells and whether it is in
+/// a value.
+fn scopes(text: &str) -> Vec<(String, Vec<usize>, bool)> {
+    split(text)
+        .commands
+        .into_iter()
+        .map(|c| (c.words[0].clone(), c.subshells, c.in_value))
+        .collect()
+}
+
+fn scope(word: &str, subshells: &[usize], in_value: bool) -> (String, Vec<usize>, bool) {
+    (word.to_string(), subshells.to_vec(), in_value)
+}
+
+#[test]
+fn each_command_knows_its_subshells() {
+    assert_eq!(
+        scopes("cd a && (cd b && make) ; ls"),
+        [
+            scope("cd", &[], false),
+            scope("cd", &[0], false),
+            scope("make", &[0], false),
+            scope("ls", &[], false),
+        ]
+    );
+    assert_eq!(
+        scopes("(a) ; (b ; (c))"),
+        [
+            scope("a", &[0], false),
+            scope("b", &[1], false),
+            scope("c", &[1, 2], false),
+        ]
+    );
+    assert_eq!(
+        scopes("cd \"$(git rev-parse --show-toplevel)\" && x"),
+        [
+            scope("cd", &[], false),
+            scope("git", &[0], true),
+            scope("x", &[], false),
+        ]
+    );
+    assert_eq!(
+        scopes("echo `pwd` && bash -c \"cd a && b\""),
+        [
+            scope("echo", &[], false),
+            scope("pwd", &[0], true),
+            scope("bash", &[], false),
+            scope("cd", &[1], false),
+            scope("b", &[1], false),
+        ]
+    );
+    // A group with braces is not a subshell.
+    assert_eq!(
+        scopes("{ cd a; b; }"),
+        [scope("cd", &[], false), scope("b", &[], false)]
+    );
+}
+
+/// The second word of the call, with whether it starts with the home
+/// folder, and whether it is an expansion, as before.
+fn home(text: &str) -> (String, bool, bool) {
+    let command = split(&format!("cd {text}")).commands.remove(0);
+    (
+        command.words[1].clone(),
+        command.home[1],
+        command.expanded[1],
+    )
+}
+
+#[test]
+fn a_word_can_start_with_the_home_folder() {
+    let yes = |word: &str, expanded: bool| (word.to_string(), true, expanded);
+    let no = |word: &str, expanded: bool| (word.to_string(), false, expanded);
+    assert_eq!(home("~"), yes("~", false));
+    assert_eq!(home("~/work/shop"), yes("~/work/shop", false));
+    assert_eq!(home("$HOME"), yes("$HOME", true));
+    assert_eq!(home("$HOME/work"), yes("$HOME/work", true));
+    assert_eq!(home("\"$HOME/work\""), yes("$HOME/work", true));
+    assert_eq!(home("\"$HOME\"/work"), yes("$HOME/work", true));
+    assert_eq!(home("${HOME}/work"), yes("${HOME}/work", true));
+    assert_eq!(home("\"${HOME}/my work\""), yes("${HOME}/my work", true));
+    // Not the home folder, or with another value that is not known.
+    assert_eq!(home("~me/work"), no("~me/work", false));
+    assert_eq!(home("\"~/work\""), no("~/work", false));
+    assert_eq!(home("\\~/work"), no("~/work", false));
+    assert_eq!(home("a/~"), no("a/~", false));
+    assert_eq!(home("$HOMEDIR/work"), no("$HOMEDIR/work", true));
+    assert_eq!(home("$HOME/$NAME"), no("$HOME/$NAME", true));
+    assert_eq!(home("\"$HOME/$(date)\""), no("$HOME/$(date)", true));
+    assert_eq!(home("$DIR"), no("$DIR", true));
+    // The rest of the call reads as before.
+    let found = split("cd ~ && ls ~/a");
+    assert_eq!(found.commands[0].home, [false, true]);
+    assert_eq!(found.commands[1].words, ["ls", "~/a"]);
 }

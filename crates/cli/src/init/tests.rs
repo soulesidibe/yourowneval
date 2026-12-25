@@ -7,7 +7,7 @@ use super::*;
 const FILE: &str = "- Never use npx.\n- Do not edit `dist/`.\n- Never use global state.\n";
 
 fn sample() -> Plan {
-    plan(&[FILE.to_string()], &RulesFile::default(), &[])
+    plan(&[FILE.to_string()], &RulesFile::default(), &[], None)
 }
 
 fn run_decide(mode: Mode, input: &str) -> (Option<Entries>, String) {
@@ -105,7 +105,7 @@ fn judgment_output(short_list: bool) -> String {
     let file: String = (1..=12)
         .map(|n| format!("- Never use global state number {n}.\n"))
         .collect();
-    let plan = plan(&[file], &RulesFile::default(), &[]);
+    let plan = plan(&[file], &RulesFile::default(), &[], None);
     let mut out = Vec::new();
     decide(
         &plan,

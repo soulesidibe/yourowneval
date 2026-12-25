@@ -354,7 +354,7 @@ fn the_names_are_read_only_when_asked() {
 fn counts_each_edit_for_the_main_agent() {
     let (_dir, logs) = logs("counts");
     let rules = parse(RULES).unwrap().rules;
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let result = &results[0];
     // s1: go-expert followed, general-purpose broke it, the plugin agent
     // followed, the main agent broke it on go.mod. README.md, api_gen.go,
@@ -413,7 +413,7 @@ fn counts_each_edit_for_the_main_agent() {
 fn a_rule_with_a_plugin_name_matches_only_this_name() {
     let (_dir, logs) = logs("plugin");
     let rules = parse(RULES).unwrap().rules;
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     let result = &results[1];
     assert_eq!(
         breaks(result),
@@ -441,7 +441,7 @@ fn without_the_names_no_edit_of_a_subagent_is_a_check() {
     write_logs(&dir);
     let logs = read(&dir.0, 30, now()).unwrap();
     let rules = parse(RULES).unwrap().rules;
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     assert_eq!(breaks(&results[0]), vec!["main agent: /work/app/go.mod"]);
     assert_eq!(totals(&results[0]), vec![(OPUS.to_string(), false, 1, 1)]);
 }
@@ -453,7 +453,7 @@ fn a_rule_with_no_text_counts_in_every_session() {
         .unwrap()
         .rules;
     assert!(rules[0].text.is_none());
-    let results = check(&rules, &logs.events);
+    let results = check(&rules, &logs.events, None);
     // s2 now counts, and s3 counts both edits. s5 still has no answer of
     // the main agent.
     assert_eq!(
@@ -518,7 +518,7 @@ fn a_name_from_another_copy_of_the_record_is_used() {
         write_copies(&dir, meta_in);
         let logs = read_with_agent_types(&dir.0, 30, now()).unwrap();
         let rules = parse(COPY_RULES).unwrap().rules;
-        let results = check(&rules, &logs.events);
+        let results = check(&rules, &logs.events, None);
         assert_eq!(
             breaks(&results[0]),
             vec!["general-purpose: /work/app/server/api.go"],
@@ -527,7 +527,7 @@ fn a_name_from_another_copy_of_the_record_is_used() {
         assert_eq!(totals(&results[0]), vec![(OPUS.to_string(), false, 1, 1)]);
         // The rule loaded by the subagent is still found, and the edit is
         // counted once, as without the names.
-        let without = check(&rules, &read(&dir.0, 30, now()).unwrap().events);
+        let without = check(&rules, &read(&dir.0, 30, now()).unwrap().events, None);
         assert_eq!(
             totals(&results[1]),
             vec![("claude-haiku-5-5".to_string(), true, 1, 1)],

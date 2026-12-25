@@ -28,7 +28,12 @@ pub struct Loaded {
     /// For each session and agent, each file with the first moment it was
     /// loaded.
     agents: HashMap<String, HashMap<Agent, Vec<(usize, Timestamp)>>>,
+    /// For each session and agent, the root of each project rule file, with
+    /// the file and the first moment it was loaded from there.
+    roots: Roots,
 }
+
+type Roots = HashMap<String, HashMap<Agent, Vec<(usize, Timestamp, String)>>>;
 
 /// A distinct rule file of the period. Its path stays inside the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +52,9 @@ struct File {
 #[derive(Debug)]
 pub struct RuleLoaded<'a> {
     since: HashMap<&'a str, HashMap<&'a Agent, Timestamp>>,
+    /// For each file of [`Loaded`], whether it holds the rule.
+    holds: Vec<bool>,
+    roots: &'a Roots,
 }
 
 impl Loaded {
@@ -54,6 +62,7 @@ impl Loaded {
     pub fn new(events: &[Event]) -> Loaded {
         let mut files: Vec<File> = Vec::new();
         let mut agents: HashMap<String, HashMap<Agent, Vec<(usize, Timestamp)>>> = HashMap::new();
+        let mut roots: Roots = HashMap::new();
         for event in events {
             let EventKind::RulesLoaded { files: loaded } = &event.kind else {
                 continue;
@@ -84,9 +93,32 @@ impl Loaded {
                 if !first.iter().any(|&(seen, _)| seen == index) {
                     first.push((index, event.time));
                 }
+                let project = match &rule_file.kind {
+                    RuleKind::Project => true,
+                    RuleKind::Other(kind) => kind == "Local",
+                    RuleKind::User => false,
+                };
+                let Some(root) = rule_root(&rule_file.path).filter(|_| project) else {
+                    continue;
+                };
+                let known = roots
+                    .entry(event.session.clone())
+                    .or_default()
+                    .entry(event.agent.clone())
+                    .or_default();
+                if !known
+                    .iter()
+                    .any(|(seen, _, at)| *seen == index && at == root)
+                {
+                    known.push((index, event.time, root.to_string()));
+                }
             }
         }
-        Loaded { files, agents }
+        Loaded {
+            files,
+            agents,
+            roots,
+        }
     }
 
     /// The distinct rule files of the period, in the order they were first
@@ -117,11 +149,32 @@ impl Loaded {
                 }
             }
         }
-        RuleLoaded { since }
+        RuleLoaded {
+            since,
+            holds,
+            roots: &self.roots,
+        }
     }
 }
 
-impl RuleLoaded<'_> {
+impl<'a> RuleLoaded<'a> {
+    /// The roots of the project rule files that hold the rule and that this
+    /// agent had at `time`, sorted, each once.
+    pub fn roots(&self, session: &str, agent: &Agent, time: Timestamp) -> Vec<&'a str> {
+        let mut found: Vec<&str> = self
+            .roots
+            .get(session)
+            .and_then(|agents| agents.get(agent))
+            .into_iter()
+            .flatten()
+            .filter(|(index, since, _)| self.holds[*index] && *since <= time)
+            .map(|(_, _, root)| root.as_str())
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// The first moment the rule was loaded for this agent of the session,
     /// or `None` when it never was.
     pub fn since(&self, session: &str, agent: &Agent) -> Option<Timestamp> {
@@ -134,6 +187,27 @@ impl RuleLoaded<'_> {
         self.since(&event.session, &event.agent)
             .is_some_and(|since| event.time >= since)
     }
+}
+
+/// The folder that a project rule file is about: its own folder, or the
+/// folder above `.claude` for a file in `.claude/`.
+fn rule_root(path: &str) -> Option<&str> {
+    let folder = &path[..path.rfind(['/', '\\'])?];
+    let mut end = folder.len();
+    let mut rest = folder;
+    while let Some(at) = rest.rfind(['/', '\\']) {
+        if &rest[at + 1..] == ".claude" {
+            end = at;
+            break;
+        }
+        rest = &rest[..at];
+    }
+    // A file in `/.claude/` is about the root of the disk.
+    Some(if end == 0 {
+        &folder[..1]
+    } else {
+        &folder[..end]
+    })
 }
 
 /// Makes the small differences of writing not matter: no white space at the

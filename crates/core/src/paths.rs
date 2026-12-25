@@ -25,6 +25,12 @@ pub fn user_rules() -> Result<PathBuf, Error> {
     user_rules_from(env::var_os("CLAUDE_CONFIG_DIR"), env::home_dir())
 }
 
+/// The home folder of this computer, for a `cd ~` in the logs. `None` when
+/// it is not known or is not valid text.
+pub fn home_folder() -> Option<String> {
+    env::home_dir()?.into_os_string().into_string().ok()
+}
+
 /// Same as [`tool_home`], with the variable and the home folder given, so
 /// tests do not have to change the environment of the process.
 fn tool_home_from(var: Option<OsString>, home: Option<PathBuf>) -> Result<PathBuf, Error> {

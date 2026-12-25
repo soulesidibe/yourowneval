@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use yourowneval_core::check::{Break, RuleResult, check_merged};
+use yourowneval_core::paths;
 use yourowneval_core::rules;
 
 use crate::{Style, number, plural};
@@ -33,7 +34,7 @@ pub fn run(
             logs.warnings.len()
         );
     }
-    let results = check_merged(&rules, &logs.events);
+    let results = check_merged(&rules, &logs.events, paths::home_folder().as_deref());
     let result = results
         .iter()
         .find(|result| ids(result).contains(&rule_id))

@@ -185,7 +185,7 @@ pub fn model_name(model: &str) -> String {
 
 fn unit(check: &Check) -> (&'static str, &'static str) {
     match check {
-        Check::ForbiddenCommand(_) => ("command", "commands"),
+        Check::ForbiddenCommand(_) | Check::RootFolder(_) => ("command", "commands"),
         Check::ProtectedFiles(_) | Check::CodeText(_) | Check::AgentFiles(_) => ("edit", "edits"),
         Check::CommitMessage(_) => ("commit", "commits"),
         Check::ReplyText(_) => ("reply", "replies"),

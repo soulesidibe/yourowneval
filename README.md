@@ -71,7 +71,7 @@ rules.
 
 ## What it checks
 
-A script can check six types of rules:
+A script can check seven types of rules:
 
 - `forbidden_command`: a command that Claude must not run, like "Never use
   npx."
@@ -85,6 +85,8 @@ A script can check six types of rules:
   console.log in TypeScript code."
 - `agent_files`: files that only a named agent may edit, like "Go files are
   written by the `go-expert` agent."
+- `root_folder`: commands that must run from the root of the project, like
+  "Run commands from the repo root."
 
 [docs/rules.md](docs/rules.md) shows each type with an example of
 `rules.toml`.
@@ -176,6 +178,8 @@ It reads:
   are read from the logs, where Claude Code wrote them;
 - the field `agentType` of each `agent-x.meta.json` beside the log of a
   subagent, only when an `agent_files` rule needs the name of the agent;
+- if a folder that a `cd` names exists and has `.git`, only when a
+  `root_folder` rule needs it. It opens no file there;
 - its own files.
 
 It saves its files in `~/.yourowneval`, or in the folder of
