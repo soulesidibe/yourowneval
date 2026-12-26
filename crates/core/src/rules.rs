@@ -766,7 +766,9 @@ fn toml_string(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c if c.is_control() || crate::text::changes_direction(c) => {
+                out.push_str(&format!("\\u{:04X}", u32::from(c)));
+            }
             c => out.push(c),
         }
     }
@@ -774,19 +776,64 @@ fn toml_string(text: &str) -> String {
     out
 }
 
+/// Why [`append`] saved nothing.
+#[derive(Debug)]
+pub enum SaveError {
+    /// Another run held the lock for too long.
+    Busy,
+    /// The file changed since it was read, so the entries no longer fit, as
+    /// when another `init` saved the same rule.
+    Changed,
+    Io(io::ErrorKind),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SaveError::Busy => write!(
+                f,
+                "Another yourowneval is still running, so nothing was saved. \
+                 Try again when it ends."
+            ),
+            SaveError::Changed => write!(
+                f,
+                "rules.toml changed while init was running, so nothing was saved. \
+                 Run yourowneval init again."
+            ),
+            // The kind of an IO error never holds a path.
+            SaveError::Io(kind) => write!(f, "Cannot save rules.toml: {kind}."),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+impl From<io::Error> for SaveError {
+    fn from(error: io::Error) -> SaveError {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            SaveError::Busy
+        } else {
+            SaveError::Io(error.kind())
+        }
+    }
+}
+
 /// Adds entries at the end of `rules.toml` in `folder`, and creates the
 /// folder and the file when they are missing. The text already there is
-/// kept as it is, with the comments and changes of the user.
-pub fn append(folder: &Path, entries: &[String]) -> io::Result<()> {
+/// kept as it is, with the comments and changes of the user. The file is
+/// read and written under the lock, so a report that saves at the same time
+/// loses nothing.
+pub fn append(folder: &Path, entries: &[String]) -> Result<(), SaveError> {
     if entries.is_empty() {
         return Ok(());
     }
-    fs::create_dir_all(folder)?;
+    crate::files::create_folder(folder)?;
+    let _lock = crate::files::Lock::new(folder)?;
     let path = folder.join("rules.toml");
     let mut text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     for entry in entries {
         if !text.is_empty() && !text.ends_with("\n\n") {
@@ -795,9 +842,10 @@ pub fn append(folder: &Path, entries: &[String]) -> io::Result<()> {
         text.push_str(entry);
     }
     // The whole file is checked before it is written, so a mistake can never
-    // leave a file that the tool cannot read.
-    parse(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-    fs::write(path, text)
+    // leave a file that the tool cannot read. The entries fit the file that
+    // init read, so an error means that the file changed since.
+    parse(&text).map_err(|_| SaveError::Changed)?;
+    Ok(crate::files::write(&path, text.as_bytes())?)
 }
 
 /// Sets the version of each rule given by its id, in `rules.toml` in

@@ -122,10 +122,10 @@ type = "forbidden_command"
 commands = ["npx"]
 ```
 
-The tool adds the `version` to a rule that has none. When you change the
-type, the commands, the files, the forbidden texts, the `except_files` or the
-`where` of a rule by hand, the
-tool gives the rule a new `version`. It sees the change in
+The tool adds the `version` to a rule that has none. When you change one of
+these options of a rule by hand, the tool gives the rule a new `version`:
+`type`, `commands`, `files`, `forbidden`, `except_files`, `where`, `agents`
+or `folders`. It sees the change in
 `rule-options.json`, a private copy of the options of each rule in the
 folder of the tool. A new label or a new rule text keeps the version. To
 start a rule again yourself, change its `version` to other small letters and
@@ -138,6 +138,9 @@ report tells you, and new totals start from the logs that are still there.
 The file is always written in full in a new file first, then put in the place
 of the old one, so a crash never leaves half a file. Two runs at the same
 time wait for each other, with the file `yourowneval.lock`.
+
+On macOS and Linux, only you can read the files of the tool and open its
+folder.
 
 ## How to delete the totals
 

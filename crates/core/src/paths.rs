@@ -13,6 +13,16 @@ pub fn tool_home() -> Result<PathBuf, Error> {
     tool_home_from(env::var_os("YOUROWNEVAL_HOME"), env::home_dir())
 }
 
+/// `~/.yourowneval`, when `YOUROWNEVAL_HOME` does not name a folder. Only
+/// this folder of the tool gets its rights fixed: a folder that the user
+/// named keeps the rights that the user chose.
+pub fn default_tool_home() -> Option<PathBuf> {
+    match non_empty(env::var_os("YOUROWNEVAL_HOME")) {
+        Some(_) => None,
+        None => tool_home_from(None, env::home_dir()).ok(),
+    }
+}
+
 /// The root of the Claude Code logs: `$CLAUDE_CONFIG_DIR/projects`, or
 /// `~/.claude/projects`.
 pub fn log_root() -> Result<PathBuf, Error> {

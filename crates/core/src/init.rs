@@ -148,6 +148,12 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event], home: Opti
     let mut proposals = Vec::new();
     let mut parsed = Vec::new();
     for (text, suggestion) in found {
+        // A label is printed and shared, so it never holds a character that
+        // drives the terminal. The text stays exact, to find the rule loaded.
+        let suggestion = Suggestion {
+            label: crate::text::clean(&suggestion.label),
+            ..suggestion
+        };
         let id = match &text {
             Some(_) => unique_id(&slug(&suggestion.label), &ids),
             None => COMMON

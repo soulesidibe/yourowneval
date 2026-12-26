@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// Each private place and its secret word.
-const SECRETS: [(&str, &str); 13] = [
+const SECRETS: [(&str, &str); 16] = [
     ("folder name", "zebrafolder"),
     ("file name", "quokkafile"),
     ("cwd", "narwhalcwd"),
@@ -21,6 +21,9 @@ const SECRETS: [(&str, &str); 13] = [
     ("commit message", "tapirmessage"),
     ("damaged line", "jackaldamaged"),
     ("code of an edit", "civetcode"),
+    ("agent name", "marmotagent"),
+    ("file of an agent rule", "geckofile"),
+    ("folder of a cd", "okapifolder"),
 ];
 
 const RULES: &str = r#"[[rule]]
@@ -59,14 +62,29 @@ type = "code_text"
 forbidden = ['\bcivet\w*']
 files = ["*.ts"]
 
+[[rule]]
+id = "by-agent"
+label = "Some files only by one agent"
+text = "Some files only by one agent, wombatrule"
+type = "agent_files"
+files = ["*.geckofile"]
+agents = ["marmotagent"]
+
+[[rule]]
+id = "from-root"
+label = "Run commands from the root"
+text = "Run commands from the root, wombatrule"
+type = "root_folder"
+folders = ["okapifolder"]
+
 [[judgment]]
 text = "Keep ibexjudgment short."
 "#;
 
 const CLAUDE_MD: &str = "- Never use npx, wombatrule\\n- Do not edit the sources, wombatrule\\n\
     - No animal in commits, wombatrule\\n- No animal in replies, wombatrule\\n\
-    - No animal in code, wombatrule\\n\
-    - Keep ibexjudgment short.\\n";
+    - No animal in code, wombatrule\\n- Some files only by one agent, wombatrule\\n\
+    - Run commands from the root, wombatrule\\n- Keep ibexjudgment short.\\n";
 
 /// A record of session `pangolinsession`, with the fields that every record
 /// of Claude Code has.
@@ -110,8 +128,8 @@ fn reply(uuid: &str, minute: u32) -> String {
 }
 
 /// The main agent breaks each rule once and its log ends with a damaged
-/// line.
-fn log() -> String {
+/// line. The folder of the project is `cwd`.
+fn log(cwd: &str) -> String {
     [
         instructions("r1", 0),
         call("a1", 1, "Bash", r#"{"command":"npx capybaracommand"}"#),
@@ -134,9 +152,17 @@ fn log() -> String {
             "Edit",
             r#"{"file_path":"/work/narwhalcwd/app.ts","old_string":"run();","new_string":"run(civetcode);"}"#,
         ),
+        call(
+            "a7",
+            6,
+            "Write",
+            r#"{"file_path":"/work/narwhalcwd/app.geckofile","content":"x"}"#,
+        ),
+        call("a8", 7, "Bash", r#"{"command":"cd okapifolder && make"}"#),
         "{\"type\":\"assistant\",\"uuid\":\"a5\",\"text\":\"jackaldamaged\n".to_string(),
     ]
     .concat()
+    .replace("/work/narwhalcwd", cwd)
 }
 
 /// A home folder with the logs and `rules`, removed at the end of the test.
@@ -154,10 +180,17 @@ impl Home {
         let project = path.join("claude/projects/-work-zebrafolder");
         let subagents = project.join("pangolinsession/subagents");
         fs::create_dir_all(&subagents).unwrap();
-        fs::write(project.join("pangolinsession.jsonl"), log()).unwrap();
+        // A root_folder rule counts a cd only into a folder that exists, so
+        // the folder of the project is a real one.
+        let cwd = path.join("work/narwhalcwd");
+        fs::create_dir_all(cwd.join("okapifolder")).unwrap();
+        let cwd = serde_json::to_string(cwd.to_str().unwrap()).unwrap();
+        let log = log(&cwd[1..cwd.len() - 1]);
+        fs::write(project.join("pangolinsession.jsonl"), log).unwrap();
         fs::write(
             subagents.join("agent-quokkafile.jsonl"),
-            instructions("r2", 5) + &reply("b1", 6),
+            instructions("r2", 5).replace("/work/narwhalcwd", &cwd[1..cwd.len() - 1])
+                + &reply("b1", 6),
         )
         .unwrap();
         fs::create_dir_all(path.join("eval")).unwrap();
@@ -207,6 +240,16 @@ fn assert_private(args: &[&str], text: &str) {
 
 const ALL: [&str; 2] = ["--days", "36500"];
 
+const IDS: [&str; 7] = [
+    "no-npx",
+    "no-src",
+    "no-tapir",
+    "no-lemur",
+    "no-civet",
+    "by-agent",
+    "from-root",
+];
+
 /// The outputs that are made to be shared.
 const OUTPUTS: [&[&str]; 5] = [
     &[],
@@ -240,7 +283,7 @@ fn outputs_show_no_private_part() {
     let totals = fs::read_to_string(home.path.join("eval/totals.json")).unwrap();
     assert_private(&["totals.json"], &totals);
     let value: serde_json::Value = serde_json::from_str(&totals).unwrap();
-    for id in ["no-npx", "no-src", "no-tapir", "no-lemur", "no-civet"] {
+    for id in IDS {
         assert_eq!(value["rules"][id]["weeks"][0]["breaks"], 1, "{totals}");
     }
     // Only the totals of the rules and their versions.
@@ -263,6 +306,8 @@ fn outputs_show_no_private_part() {
         "no-tapir",
         "no-lemur",
         "no-civet",
+        "by-agent",
+        "from-root",
     ];
     for key in keys(&value) {
         assert!(
@@ -298,7 +343,7 @@ fn card_of_style(home: &Home, file: &str, style: &[&str]) {
         words = text;
     }
     // Each rule was broken, so the logs were read. A label can be on two
-    // lines, and some designs have room for four rules of the five.
+    // lines, and some designs have room for four rules of the seven.
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let labels = [
         "Never use npx",
@@ -306,6 +351,8 @@ fn card_of_style(home: &Home, file: &str, style: &[&str]) {
         "No animal in commits",
         "No animal in replies",
         "No animal in code",
+        "Some files only by one agent",
+        "Run commands from the root",
     ];
     let shown = labels.iter().filter(|label| words.contains(*label)).count();
     assert!(shown >= 4, "{words}");
@@ -341,7 +388,7 @@ fn keys(value: &serde_json::Value) -> Vec<String> {
 }
 
 /// Each way that rules.toml can hold a secret word in a wrong value.
-const WRONG_RULES: [&str; 9] = [
+const WRONG_RULES: [&str; 11] = [
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"protected_files\"\nfiles = [\"/work/ocelotpath/***\"]\n",
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"protected_files\"\nfiles = \"/work/ocelotpath\"\n",
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"commit_message\"\nforbidden = [\"(tapirmessage\"]\n",
@@ -351,6 +398,8 @@ const WRONG_RULES: [&str; 9] = [
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"code_text\"\nforbidden = [\"(civetcode\"]\nfiles = [\"*.ts\"]\n",
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"code_text\"\nforbidden = [\"civetcode\"]\nfiles = [\"/work/ocelotpath/***\"]\n",
     "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"code_text\"\nforbidden = [\"civetcode\"]\nfiles = [\"*\"]\nwhere = \"civetcode\"\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"agent_files\"\nfiles = [\"*.geckofile\"]\nagents = [\"marmotagent x\"]\n",
+    "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntype = \"root_folder\"\nfolders = [\"okapifolder/***\"]\n",
 ];
 
 #[test]

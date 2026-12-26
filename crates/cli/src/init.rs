@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use yourowneval_core::init::{Plan, Proposal, plan};
 use yourowneval_core::loaded::Loaded;
 use yourowneval_core::rules::{self, Declined};
+use yourowneval_core::text::clean;
 use yourowneval_core::{logs, paths, suggest};
 
 /// The rule files of this many days are read.
@@ -90,8 +91,8 @@ pub fn run(yes: bool, logs: Option<PathBuf>) -> Result<(), String> {
     let Some(entries) = entries else {
         return Ok(());
     };
-    rules::append(&home, &entries.toml)
-        .map_err(|error| format!("Cannot save rules.toml: {error}"))?;
+    // The lock is taken only now, never while init waits for an answer.
+    rules::append(&home, &entries.toml).map_err(|error| error.to_string())?;
     let _ = writeln!(out, "{}", entries.summary());
     Ok(())
 }
@@ -233,7 +234,7 @@ fn decide(
             )?;
         }
         for text in &plan.judgment[..shown] {
-            writeln!(out, "- {}", one_line(text))?;
+            writeln!(out, "- {}", clean(text.trim()))?;
         }
     }
     if mode == Mode::PrintOnly {
@@ -254,7 +255,7 @@ fn decide(
 fn describe(proposal: &Proposal, n: usize, total: usize) -> String {
     let suggestion = &proposal.suggestion;
     let rule = match &proposal.text {
-        Some(text) => one_line(text),
+        Some(text) => clean(text.trim()),
         None => "A common check, not from a rule file".to_string(),
     };
     let checks = match proposal.checks {
@@ -268,12 +269,11 @@ fn describe(proposal: &Proposal, n: usize, total: usize) -> String {
          Looks for: {}\n\
          Breaks in the last {DAYS} days: {} in {checks}\n\
          Label: {}\n",
-        suggestion.kind, suggestion.looks_for, proposal.breaks, suggestion.label,
+        suggestion.kind,
+        clean(&suggestion.looks_for),
+        proposal.breaks,
+        clean(&suggestion.label),
     )
-}
-
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -304,7 +304,7 @@ fn ask(input: &mut impl BufRead, out: &mut impl Write, label: &str) -> io::Resul
                     return Ok(Answer::Stop);
                 };
                 if !label.is_empty() {
-                    return Ok(Answer::Yes(label));
+                    return Ok(Answer::Yes(clean(&label)));
                 }
                 writeln!(out, "The label cannot be empty.")?;
             },

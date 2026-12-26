@@ -1,7 +1,8 @@
 //! Writes the files of the tool so that a crash or two runs at the same
-//! time never leave a damaged file.
+//! time never leave a damaged file. On macOS and Linux, only the user can
+//! read them.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -9,12 +10,13 @@ use std::time::{Duration, SystemTime};
 
 /// Writes `bytes` to a new file beside `path`, then puts it in the place of
 /// `path`. A rename is atomic, so `path` always holds the old file or the
-/// whole new file.
+/// whole new file. The new file is private from its creation.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".new-{}", std::process::id()));
     let new = path.with_file_name(name);
-    let result = File::create(&new)
+    let result = private(OpenOptions::new().write(true).create(true).truncate(true))
+        .open(&new)
         .and_then(|mut file| {
             file.write_all(bytes)?;
             // The data must be on the disk before the rename, or a crash can
@@ -26,6 +28,35 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&new);
     }
     result
+}
+
+/// The options of a new file that only the user can read and write.
+fn private(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
+}
+
+/// Creates `folder` and the missing folders above it, that only the user can
+/// open. `~/.yourowneval` is made private also when it exists, as an older
+/// version created it for all, but a folder that the user named keeps its
+/// rights.
+pub fn create_folder(folder: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)?;
+    #[cfg(unix)]
+    if crate::paths::default_tool_home().as_deref() == Some(folder) {
+        use std::os::unix::fs::PermissionsExt;
+        let open = fs::metadata(folder).map(|m| m.permissions().mode() & 0o077 != 0);
+        // The files are saved also when the rights cannot be set.
+        if open.unwrap_or(false) {
+            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(())
 }
 
 /// A lock on the files of the tool, held until it is dropped. Only one run
@@ -49,7 +80,7 @@ impl Lock {
         let start = SystemTime::now();
         let mut refused: Option<SystemTime> = None;
         loop {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match private(OpenOptions::new().write(true).create_new(true)).open(&path) {
                 Ok(_) => return Ok(Lock { path }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => refused = None,
                 Err(error)

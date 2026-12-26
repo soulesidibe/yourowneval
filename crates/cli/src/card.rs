@@ -14,6 +14,7 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use yourowneval_core::check::RuleResult;
 use yourowneval_core::rules::Check;
+use yourowneval_core::text::{changes_direction, clean};
 
 use crate::report::ENOUGH;
 use crate::{number, plural, write_error};
@@ -708,7 +709,8 @@ pub fn svg(items: &[Item]) -> String {
 }
 
 /// A text of the user on one line, safe inside an XML element. A control
-/// character is not allowed in XML at all.
+/// character is not allowed in XML at all, and a character that changes the
+/// direction could make the picture lie.
 fn escape(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -716,7 +718,7 @@ fn escape(text: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            c if c.is_control() => out.push(' '),
+            c if c.is_control() || changes_direction(c) => out.push(' '),
             c => out.push(c),
         }
     }
@@ -808,7 +810,7 @@ pub fn run(
     let items = layout(card, design, light);
     writeln!(out, "The picture holds these words:").map_err(write_error)?;
     for word in words(&items) {
-        writeln!(out, "  {word}").map_err(write_error)?;
+        writeln!(out, "  {}", clean(&word)).map_err(write_error)?;
     }
     writeln!(out, "{TOGETHER}").map_err(write_error)?;
     if !yes && !confirm(input, out).map_err(write_error)? {

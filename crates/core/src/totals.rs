@@ -187,6 +187,9 @@ impl From<io::Error> for Error {
 /// read again from `rules.toml` while the files are locked, and a rule whose
 /// check changed starts again with no week.
 pub fn save(folder: &Path, results: &[RuleResult]) -> Result<Saved, Error> {
+    // The folder exists, as rules.toml was read, but an old one can be open
+    // to all.
+    files::create_folder(folder)?;
     let _lock = Lock::new(folder)?;
     let file = rules::read(folder).map_err(Error::Rules)?;
     let versions = versions(folder, &file)?;

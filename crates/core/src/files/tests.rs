@@ -45,3 +45,44 @@ fn a_lock_left_by_a_crash_is_taken() {
     drop(Lock::new(&dir).unwrap());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_read_a_written_file_and_the_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("rights");
+    let path = dir.join("totals.json");
+    write(&path, b"new").unwrap();
+    assert_eq!(mode(&path), 0o600);
+    // An old file that others could read is replaced by a private one.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    write(&path, b"newer").unwrap();
+    assert_eq!(mode(&path), 0o600);
+    let lock = Lock::new(&dir).unwrap();
+    assert_eq!(mode(&dir.join("yourowneval.lock")), 0o600);
+    drop(lock);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_open_a_created_folder() {
+    let dir = folder("create");
+    let new = dir.join("a").join("b");
+    create_folder(&new).unwrap();
+    assert_eq!(mode(&dir.join("a")), 0o700);
+    assert_eq!(mode(&new), 0o700);
+    // A folder that is not the default one keeps its rights.
+    let mine = dir.join("mine");
+    fs::create_dir(&mine).unwrap();
+    let before = mode(&mine);
+    create_folder(&mine).unwrap();
+    assert_eq!(mode(&mine), before);
+    fs::remove_dir_all(&dir).unwrap();
+}

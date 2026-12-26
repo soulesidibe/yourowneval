@@ -9,6 +9,7 @@ use yourowneval_core::check::check;
 use yourowneval_core::logs::{self, Event};
 use yourowneval_core::paths;
 use yourowneval_core::rules::{self, Rule};
+use yourowneval_core::text::clean;
 use yourowneval_core::totals::{self, AgentKind, RuleTotals, Saved};
 
 use crate::Style;
@@ -117,7 +118,7 @@ pub fn render(rules: &[Rule], totals: &BTreeMap<String, RuleTotals>, style: Styl
                 crate::plural(model.weeks.len(), "week counts", "weeks count")
             );
             let room = (LABEL - 3).saturating_sub(weeks.len() + 1);
-            let label = format!("{} {weeks}", cut(name, room));
+            let label = format!("{} {weeks}", cut(&clean(name), room));
             out.push_str(&row(2, &label, false, model.main, model.subagents, style));
         }
         if models.len() > 1 {
@@ -127,8 +128,9 @@ pub fn render(rules: &[Rule], totals: &BTreeMap<String, RuleTotals>, style: Styl
                 if full < WEEKS {
                     short = true;
                     out.push_str(&format!(
-                        "  Needs {} on {name} before a comparison.\n",
-                        crate::plural(WEEKS - full, "more week", "more weeks")
+                        "  Needs {} on {} before a comparison.\n",
+                        crate::plural(WEEKS - full, "more week", "more weeks"),
+                        clean(name)
                     ));
                 }
             }

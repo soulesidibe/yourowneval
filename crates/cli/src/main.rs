@@ -7,6 +7,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use std::time::SystemTime;
 
 use yourowneval_core::rules::{Check, Rule};
+use yourowneval_core::text::clean;
 use yourowneval_core::{logs, paths, rules};
 
 mod card;
@@ -182,7 +183,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(message) => {
-            eprintln!("{message}");
+            // A message can quote rules.toml or a log. Its own lines are kept.
+            let lines: Vec<String> = message.lines().map(clean).collect();
+            eprintln!("{}", lines.join("\n"));
             ExitCode::FAILURE
         }
     }
@@ -295,7 +298,7 @@ fn list_rules() -> Result<String, String> {
             out.push_str(&format!(
                 "  {}  {}  ({})\n",
                 rule.id,
-                rule.label,
+                clean(&rule.label),
                 rule.check.kind()
             ));
         }
@@ -309,8 +312,7 @@ fn list_rules() -> Result<String, String> {
             unchecked.len()
         ));
         for text in unchecked {
-            let text: Vec<&str> = text.split_whitespace().collect();
-            out.push_str(&format!("  {}\n", text.join(" ")));
+            out.push_str(&format!("  {}\n", clean(text.trim())));
         }
     }
     Ok(out)

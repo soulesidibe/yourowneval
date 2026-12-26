@@ -11,6 +11,7 @@ use yourowneval_core::init::COMMON;
 use yourowneval_core::logs::{self, Event};
 use yourowneval_core::paths;
 use yourowneval_core::rules::{self, Check, Rule};
+use yourowneval_core::text::{changes_direction, clean};
 
 use crate::{Style, card, json, number, plural};
 
@@ -406,7 +407,8 @@ fn markdown_cell(cell: Cell) -> String {
 
 /// A text of the user or of a log on one line, so that it stays in its
 /// cell: a new line would end the row, a `|` would end the cell and `<`
-/// could start an HTML comment that hides the rest of the table.
+/// could start an HTML comment that hides the rest of the table. A
+/// character that changes the direction could make the table lie.
 fn markdown_text(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut out = String::new();
@@ -415,7 +417,7 @@ fn markdown_text(text: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '|' => out.push_str("\\|"),
             '<' => out.push_str("&lt;"),
-            c if c.is_control() => {}
+            c if c.is_control() || changes_direction(c) => {}
             c => out.push(c),
         }
     }
@@ -513,7 +515,8 @@ pub fn row(
 ) -> String {
     let mark = if common { " (common check)" } else { "" };
     let room = LABEL - indent - 1 - mark.chars().count();
-    let label = format!("{}{mark}", cut(label, room));
+    // Cleaned before it is measured, so that the columns stay in place.
+    let label = format!("{}{mark}", cut(&clean(label), room));
     let cell = |cell: Cell, width: usize| {
         let text = cell.text();
         let space = " ".repeat(width.saturating_sub(text.chars().count()));

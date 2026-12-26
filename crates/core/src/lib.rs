@@ -11,4 +11,5 @@ pub mod root;
 pub mod rules;
 pub mod shell;
 pub mod suggest;
+pub mod text;
 pub mod totals;

@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use yourowneval_core::check::{Break, RuleResult, check_merged};
 use yourowneval_core::paths;
 use yourowneval_core::rules;
+use yourowneval_core::text::clean;
 
 use crate::{Style, number, plural};
 
@@ -51,7 +52,7 @@ fn ids<'a>(result: &RuleResult<'a>) -> Vec<&'a str> {
 
 pub fn render(result: &RuleResult, days: u32, limit: usize, style: Style) -> String {
     let ids = ids(result);
-    let mut out = format!("{}\n", style.bold(&result.rule.label));
+    let mut out = format!("{}\n", style.bold(&clean(&result.rule.label)));
     if ids.len() == 1 {
         out.push_str(&format!("Id: {}\n", ids[0]));
     } else {
@@ -91,7 +92,7 @@ pub fn render(result: &RuleResult, days: u32, limit: usize, style: Style) -> Str
         out.push_str(&format!(
             "\n{}  {}  {}\n  {}\n",
             found.time,
-            found.model,
+            clean(&found.model),
             if found.subagent {
                 "subagent"
             } else {
@@ -117,11 +118,11 @@ pub fn render(result: &RuleResult, days: u32, limit: usize, style: Style) -> Str
 
 /// The matched part on one line, with as much text around it as fits.
 fn snippet(found: &Break, style: Style) -> String {
-    let matched = cut_end(&flat(&found.matched), WIDTH);
+    let matched = cut_end(&clean(&found.matched), WIDTH);
     let room = WIDTH - matched.chars().count();
     // The text after the match gets at least a third of the room.
-    let before = flat(&found.before);
-    let after = flat(&found.after);
+    let before = clean(&found.before);
+    let after = clean(&found.after);
     let after_room = (room / 3).max(room.saturating_sub(before.chars().count()));
     let after = cut_end(&after, after_room);
     let before = cut_start(&before, room - after.chars().count());
@@ -133,8 +134,8 @@ fn snippet(found: &Break, style: Style) -> String {
 fn path_snippet(found: &Break, style: Style) -> String {
     // Even after a long name, some of the path is shown.
     const MIN_PATH: usize = 24;
-    let before = flat(&found.before);
-    let path = flat(&found.matched);
+    let before = clean(&found.before);
+    let path = clean(&found.matched);
     let room = WIDTH.saturating_sub(before.chars().count()).max(MIN_PATH);
     format!("{before}{}", style.red(&cut_path(&path, room)))
 }
@@ -149,32 +150,6 @@ fn cut_path(path: &str, max: usize) -> String {
         Some(at) if at > 0 && kept[at..].len() > 1 => format!("...{}", &kept[at..]),
         _ => cut,
     }
-}
-
-/// One line: each run of white space becomes one space, and each other
-/// control character is replaced, so that a log cannot drive the terminal.
-fn flat(text: &str) -> String {
-    let mut out = String::new();
-    let mut space = false;
-    for c in text.chars() {
-        if c.is_whitespace() {
-            space = true;
-            continue;
-        }
-        if space && !out.is_empty() {
-            out.push(' ');
-        }
-        space = false;
-        out.push(if c.is_control() { '?' } else { c });
-    }
-    if space && !out.is_empty() {
-        out.push(' ');
-    }
-    // A space at the start is kept, it separates the text from the match.
-    if text.starts_with(char::is_whitespace) && !out.is_empty() {
-        out.insert(0, ' ');
-    }
-    out
 }
 
 fn cut_end(text: &str, max: usize) -> String {

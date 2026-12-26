@@ -2,11 +2,14 @@
 //! described in `docs/json.md`. Like the report, it holds counts, ids,
 //! labels and model names only.
 
+use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use serde_json::ser::{Formatter, Serializer};
 use yourowneval_core::check::RuleResult;
 use yourowneval_core::logs::Stats;
+use yourowneval_core::text::changes_direction;
 
 /// Changes when a field changes or goes away, not when a field is added.
 const SCHEMA: u32 = 1;
@@ -106,9 +109,35 @@ pub fn render(results: &[RuleResult], input: &Input, with_text: bool) -> Result<
             unreadable_files: input.stats.unreadable,
         },
     };
-    match serde_json::to_string(&report) {
-        Ok(text) => Ok(text + "\n"),
-        Err(_) => Err("Cannot write the report as JSON.".to_string()),
+    let mut bytes = Vec::new();
+    report
+        .serialize(&mut Serializer::with_formatter(&mut bytes, Escaped))
+        .ok()
+        .and_then(|()| String::from_utf8(bytes).ok())
+        .map(|text| text + "\n")
+        .ok_or_else(|| "Cannot write the report as JSON.".to_string())
+}
+
+/// Like the compact JSON, but DEL, the other controls and the characters that
+/// change the direction are written as `\uXXXX`. A parser reads the exact
+/// text, and the JSON printed in a terminal cannot drive it.
+struct Escaped;
+
+impl Formatter for Escaped {
+    fn write_string_fragment<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> io::Result<()> {
+        let mut start = 0;
+        for (at, c) in fragment.char_indices() {
+            if c.is_control() || changes_direction(c) {
+                writer.write_all(&fragment.as_bytes()[start..at])?;
+                write!(writer, "\\u{:04x}", u32::from(c))?;
+                start = at + c.len_utf8();
+            }
+        }
+        writer.write_all(&fragment.as_bytes()[start..])
     }
 }
 

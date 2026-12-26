@@ -425,8 +425,14 @@ fn append_keeps_the_text_of_the_user_and_creates_the_folder() {
         &["npx".to_string()],
         None,
     );
-    assert!(append(&folder, &[wrong]).is_err());
+    // Another init saved the same rule since this one read the file.
+    assert!(matches!(append(&folder, &[wrong]), Err(SaveError::Changed)));
     assert_eq!(fs::read_to_string(folder.join("rules.toml")).unwrap(), text);
+    let names: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["rules.toml"]);
     let _ = fs::remove_dir_all(folder.parent().unwrap());
 }
 
@@ -807,5 +813,23 @@ fn a_written_root_rule_reads_back_the_same() {
     assert_eq!(
         parse(&some).unwrap().rules[0].check.options(),
         ["root_folder", "folders: packages/**"]
+    );
+}
+
+#[test]
+fn a_save_tells_what_to_do_when_it_cannot_be_done() {
+    let busy = SaveError::from(io::Error::new(io::ErrorKind::WouldBlock, "busy"));
+    assert_eq!(
+        busy.to_string(),
+        "Another yourowneval is still running, so nothing was saved. Try again when it ends."
+    );
+    assert_eq!(
+        SaveError::Changed.to_string(),
+        "rules.toml changed while init was running, so nothing was saved. Run yourowneval init again."
+    );
+    let other = SaveError::from(io::Error::from(io::ErrorKind::PermissionDenied));
+    assert_eq!(
+        other.to_string(),
+        "Cannot save rules.toml: permission denied."
     );
 }
