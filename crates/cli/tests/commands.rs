@@ -1197,6 +1197,9 @@ fn home_with_root_rule(name: &str) -> (FakeHome, String) {
     let project = home.path.join("claude/projects/-shop");
     fs::create_dir_all(&project).unwrap();
     let root = root.to_string_lossy().into_owned();
+    // Bash drops a `\` outside quotes, so a command names a Windows folder
+    // with `/`.
+    let in_bash = root.replace('\\', "/");
     let json = |text: &str| serde_json::to_string(text).unwrap();
     let bash = |uuid: &str, hours: u64, command: &str| {
         format!(
@@ -1216,9 +1219,9 @@ fn home_with_root_rule(name: &str) -> (FakeHome, String) {
         hours_ago(7),
         json(&root),
         json(&format!("{root}/CLAUDE.md")),
-        bash("a1", 6, &format!("cd {root}/packages/app && npm test")),
+        bash("a1", 6, &format!("cd {in_bash}/packages/app && npm test")),
         bash("a2", 5, "npm test"),
-        bash("a3", 4, &format!("cd {root} && npm run lint")),
+        bash("a3", 4, &format!("cd {in_bash} && npm run lint")),
         // The home folder of this computer is read.
         bash("a4", 3, "cd ~/shop/packages/app && npm test"),
         bash("a5", 2, "cd ~/shop && npm test"),
