@@ -113,7 +113,7 @@ fn saves_at_the_same_time(round: usize) {
         );
         assert_eq!(output.status.code(), Some(0), "{name}: {text}");
         if name == "init" {
-            assert!(text.contains("Saved in rules.toml: 1 rule"), "{text}");
+            assert!(text.contains(" checked\n"), "{text}");
         }
     }
     done.store(true, Ordering::Relaxed);

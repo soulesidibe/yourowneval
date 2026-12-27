@@ -8,11 +8,13 @@ use std::time::SystemTime;
 
 use yourowneval_core::rules::{Check, Rule};
 use yourowneval_core::text::clean;
-use yourowneval_core::{logs, paths, rules};
+use yourowneval_core::{logs, paths};
 
 mod card;
 mod init;
 mod json;
+mod layout;
+mod list;
 mod report;
 mod show;
 mod totals;
@@ -81,12 +83,19 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// List the rules to check and the rules that are not checked.
-    Rules,
+    /// List the rules, with their numbers.
+    Rules {
+        /// List all the rules that are not checked yet, not only the first 10.
+        #[arg(long, conflicts_with = "full")]
+        all: bool,
+        /// Print the full text of each rule and the id of each checked rule.
+        #[arg(long)]
+        full: bool,
+    },
     /// Show each break of one rule, newest first, with the text around it.
     Show {
-        /// The rule to show.
-        rule_id: String,
+        /// The number of the rule, as yourowneval rules shows it, or its id.
+        rule: String,
         /// Number of breaks to show.
         #[arg(long, value_name = "N", default_value_t = 20)]
         limit: usize,
@@ -100,7 +109,7 @@ fn main() -> ExitCode {
         color: use_color(
             std::io::stdout().is_terminal(),
             std::env::var_os("NO_COLOR"),
-        ),
+        ) && console_colors(),
     };
     let default = Command::Report {
         markdown: false,
@@ -160,9 +169,9 @@ fn main() -> ExitCode {
                 )
             })
         }
-        Command::Show { rule_id, limit } => paths().and_then(|(home, root)| {
+        Command::Show { rule, limit } => paths().and_then(|(home, root)| {
             show::run(
-                &rule_id,
+                &rule,
                 cli.days,
                 limit,
                 &cli.logs.unwrap_or(root),
@@ -170,8 +179,15 @@ fn main() -> ExitCode {
                 style,
             )
         }),
-        Command::Init { yes } => init::run(yes, cli.logs).map(|()| String::new()),
-        Command::Rules => list_rules(),
+        Command::Init { yes } => init::run(yes, cli.logs, style).map(|()| String::new()),
+        Command::Rules { all, full } => list::run(
+            match (all, full) {
+                (_, true) => list::Mode::Full,
+                (true, _) => list::Mode::All,
+                _ => list::Mode::Short,
+            },
+            style,
+        ),
     };
     match result {
         Ok(text) => {
@@ -208,6 +224,33 @@ fn paths() -> Result<(PathBuf, PathBuf), String> {
     Ok((home, root))
 }
 
+/// A Windows console shows colors only once it is asked to. When it cannot,
+/// no color is used, so that it never prints the codes.
+#[cfg(windows)]
+fn console_colors() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleMode(console: *mut std::ffi::c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(console: *mut std::ffi::c_void, mode: u32) -> i32;
+    }
+    let console = std::io::stdout().as_raw_handle();
+    let mut mode = 0;
+    // Safe: the handle is the standard output of this process, and `mode`
+    // is a valid place for the answer.
+    unsafe {
+        GetConsoleMode(console, &mut mode) != 0
+            && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+                || SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0)
+    }
+}
+
+#[cfg(not(windows))]
+fn console_colors() -> bool {
+    true
+}
+
 /// Color only on a terminal, and never when `NO_COLOR` is set and not
 /// empty, as <https://no-color.org> asks.
 fn use_color(terminal: bool, no_color: Option<OsString>) -> bool {
@@ -238,6 +281,18 @@ impl Style {
 
     pub fn bold(self, text: &str) -> String {
         self.paint("1", text)
+    }
+
+    pub fn yellow(self, text: &str) -> String {
+        self.paint("33", text)
+    }
+
+    pub fn cyan(self, text: &str) -> String {
+        self.paint("36", text)
+    }
+
+    pub fn dim(self, text: &str) -> String {
+        self.paint("2", text)
     }
 }
 
@@ -275,47 +330,6 @@ pub fn read_logs(
     } else {
         logs::read(root, days, now)
     }
-}
-
-fn list_rules() -> Result<String, String> {
-    let home = paths::tool_home().map_err(|e| e.to_string())?;
-    let file = match rules::read(&home) {
-        Ok(file) => file,
-        Err(rules::Error::Missing) => {
-            return Err(format!(
-                "{}\nRun yourowneval init first.",
-                rules::Error::Missing
-            ));
-        }
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut out = String::new();
-    if file.rules.is_empty() {
-        out.push_str("Rules to check: none.\n");
-    } else {
-        out.push_str(&format!("Rules to check ({}):\n", file.rules.len()));
-        for rule in &file.rules {
-            out.push_str(&format!(
-                "  {}  {}  ({})\n",
-                rule.id,
-                clean(&rule.label),
-                rule.check.kind()
-            ));
-        }
-    }
-    let unchecked = file.unchecked();
-    if unchecked.is_empty() {
-        out.push_str("\nRules that are not checked: none.\n");
-    } else {
-        out.push_str(&format!(
-            "\nRules that are not checked ({}):\n",
-            unchecked.len()
-        ));
-        for text in unchecked {
-            out.push_str(&format!("  {}\n", clean(text.trim())));
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

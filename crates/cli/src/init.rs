@@ -9,17 +9,18 @@ use std::time::SystemTime;
 
 use yourowneval_core::init::{Plan, Proposal, plan};
 use yourowneval_core::loaded::Loaded;
-use yourowneval_core::rules::{self, Declined};
+use yourowneval_core::rules::{self, Declined, RulesFile};
 use yourowneval_core::text::clean;
 use yourowneval_core::{logs, paths, suggest};
+
+use crate::layout::{COLUMNS, digits, fit, next, plain};
+use crate::list::{SHORT_LIST, short_lines};
+use crate::{Style, number};
 
 /// The rule files of this many days are read.
 const DAYS: u32 = 30;
 
-/// The rules that are not checked shown in a terminal.
-const SHORT_LIST: usize = 10;
-
-pub fn run(yes: bool, logs: Option<PathBuf>) -> Result<(), String> {
+pub fn run(yes: bool, logs: Option<PathBuf>, style: Style) -> Result<(), String> {
     let home = paths::tool_home().map_err(|e| e.to_string())?;
     let existing = match rules::read(&home) {
         Ok(file) => file,
@@ -77,23 +78,27 @@ pub fn run(yes: bool, logs: Option<PathBuf>) -> Result<(), String> {
     } else {
         Mode::PrintOnly
     };
-    // In a terminal, a long list would hide the questions.
-    let short_list = mode != Mode::PrintOnly && io::stdout().is_terminal();
     let entries = decide(
         &plan,
         files.len(),
         mode,
-        short_list,
         &mut io::stdin().lock(),
         &mut out,
+        style,
     )
     .map_err(crate::write_error)?;
     let Some(entries) = entries else {
         return Ok(());
     };
+    if entries.toml.is_empty() {
+        let _ = writeln!(out, "Nothing was changed.");
+        return Ok(());
+    }
     // The lock is taken only now, never while init waits for an answer.
     rules::append(&home, &entries.toml).map_err(|error| error.to_string())?;
-    let _ = writeln!(out, "{}", entries.summary());
+    // Read again, for the counts and the numbers after the save.
+    let file = rules::read(&home).map_err(|error| error.to_string())?;
+    let _ = write!(out, "{}", saved(&file, &entries.judgment, style));
     Ok(())
 }
 
@@ -108,46 +113,66 @@ enum Mode {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Entries {
     toml: Vec<String>,
-    rules: usize,
-    judgment: usize,
-    declined: usize,
+    /// The texts of the new rules that are not checked.
+    judgment: Vec<String>,
 }
 
-impl Entries {
-    fn summary(&self) -> String {
-        if self.toml.is_empty() {
-            return "Nothing was changed.".to_string();
+/// The counts and the new rules that are not checked, with their numbers
+/// in the saved `rules.toml`, then the next steps.
+fn saved(file: &RulesFile, new: &[String], style: Style) -> String {
+    let checked = file.rules.len();
+    let keys: Vec<String> = new.iter().map(|text| suggest::key(text)).collect();
+    let items: Vec<(usize, &str)> = file
+        .unchecked()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, text)| keys.contains(&suggest::key(text)))
+        .map(|(i, text)| (checked + 1 + i, text))
+        .collect();
+    let width = digits(checked.max(items.len()));
+    let mut out = format!(
+        "\n  {checked:>width$}  {}\n  {:>width$}  {}\n",
+        if checked == 1 {
+            "rule is checked"
+        } else {
+            "rules are checked"
+        },
+        items.len(),
+        if items.len() == 1 {
+            "new rule is not checked yet"
+        } else {
+            "new rules are not checked yet"
+        },
+    );
+    let mut steps = vec![("See your report", "yourowneval".to_string())];
+    if !items.is_empty() {
+        let shown = items.len().min(SHORT_LIST);
+        let last = items.iter().map(|item| item.0).max().unwrap_or(0);
+        let (lines, cut) = short_lines(&items[..shown], digits(last), style);
+        out.push('\n');
+        out.push_str(&lines);
+        if shown < items.len() {
+            out.push_str(&format!(
+                "  {} more: {}\n",
+                number(items.len() - shown),
+                style.cyan("yourowneval rules --all")
+            ));
         }
-        let mut parts = Vec::new();
-        for (count, one, many) in [
-            (self.rules, "rule to check", "rules to check"),
-            (
-                self.judgment,
-                "rule that is not checked",
-                "rules that are not checked",
-            ),
-            (self.declined, "refused suggestion", "refused suggestions"),
-        ] {
-            match count {
-                0 => {}
-                1 => parts.push(format!("1 {one}")),
-                n => parts.push(format!("{n} {many}")),
-            }
-        }
-        format!("Saved in rules.toml: {}.", parts.join(", "))
+        steps.push(("Read a rule in full", format!("yourowneval show {cut}")));
     }
+    out.push_str(&next(&steps, style));
+    out
 }
 
 /// Shows the plan and gets the choice of the user. `None` when nothing
-/// must be saved. With `short_list`, only the first rules that need human
-/// judgment are shown.
+/// must be saved.
 fn decide(
     plan: &Plan,
     files: usize,
     mode: Mode,
-    short_list: bool,
     input: &mut impl BufRead,
     out: &mut impl Write,
+    style: Style,
 ) -> io::Result<Option<Entries>> {
     match files {
         0 => writeln!(out, "No rule file was found.")?,
@@ -155,10 +180,7 @@ fn decide(
         n => writeln!(out, "Read {n} rule files.")?,
     }
     if plan.nothing_checkable && files > 0 {
-        writeln!(
-            out,
-            "No rule in your rule files can be checked by a script."
-        )?;
+        writeln!(out, "No rule in your rule files can be checked yet.")?;
     }
     if plan.proposals.is_empty() && plan.judgment.is_empty() {
         writeln!(
@@ -174,7 +196,7 @@ fn decide(
     let mut entries = Entries::default();
     let total = plan.proposals.len();
     for (n, proposal) in plan.proposals.iter().enumerate() {
-        write!(out, "\n{}", describe(proposal, n + 1, total))?;
+        write!(out, "\n{}", describe(proposal, n + 1, total, style))?;
         let answer = match mode {
             Mode::PrintOnly => continue,
             Mode::AcceptAll => Answer::Yes(proposal.suggestion.label.clone()),
@@ -182,7 +204,6 @@ fn decide(
         };
         match answer {
             Answer::Yes(label) => {
-                entries.rules += 1;
                 entries.toml.push(rules::rule_toml(
                     &proposal.id,
                     &label,
@@ -199,7 +220,6 @@ fn decide(
                 }
             }
             Answer::No => {
-                entries.declined += 1;
                 let declined = match &proposal.text {
                     Some(text) => Declined::Text(text.clone()),
                     None => Declined::Id(proposal.id.clone()),
@@ -215,29 +235,21 @@ fn decide(
         }
     }
 
-    let count = plan.judgment.len();
-    if count > 0 {
-        let shown = if short_list {
-            count.min(SHORT_LIST)
-        } else {
-            count
-        };
-        let head = match count {
-            1 => "1 rule cannot be checked by a script. It is kept in a list.".to_string(),
-            n => format!("{n} rules cannot be checked by a script. They are kept in a list."),
-        };
-        writeln!(out, "\n{head}")?;
-        if shown < count {
+    if mode == Mode::PrintOnly {
+        // Nothing is saved, so the new rules have no number yet.
+        if !plan.judgment.is_empty() {
             writeln!(
                 out,
-                "Here are the first {shown}. yourowneval rules lists all of them."
+                "\n{}.",
+                match plan.judgment.len() {
+                    1 => "1 new rule is not checked yet".to_string(),
+                    n => format!("{} new rules are not checked yet", number(n)),
+                }
             )?;
+            for text in &plan.judgment {
+                writeln!(out, "  {}", fit(&plain(text), COLUMNS - 2))?;
+            }
         }
-        for text in &plan.judgment[..shown] {
-            writeln!(out, "- {}", clean(text.trim()))?;
-        }
-    }
-    if mode == Mode::PrintOnly {
         writeln!(
             out,
             "\nNothing was changed. Run yourowneval init in a terminal to choose, \
@@ -246,13 +258,13 @@ fn decide(
         return Ok(None);
     }
     for text in &plan.judgment {
-        entries.judgment += 1;
+        entries.judgment.push(text.clone());
         entries.toml.push(rules::judgment_toml(text));
     }
     Ok(Some(entries))
 }
 
-fn describe(proposal: &Proposal, n: usize, total: usize) -> String {
+fn describe(proposal: &Proposal, n: usize, total: usize, style: Style) -> String {
     let suggestion = &proposal.suggestion;
     let rule = match &proposal.text {
         Some(text) => clean(text.trim()),
@@ -262,17 +274,23 @@ fn describe(proposal: &Proposal, n: usize, total: usize) -> String {
         1 => "1 check".to_string(),
         n => format!("{n} checks"),
     };
+    let breaks = proposal.breaks.to_string();
     format!(
-        "Suggestion {n} of {total}\n\
+        "{}\n\
          Rule: {rule}\n\
          Type: {}\n\
          Looks for: {}\n\
          Breaks in the last {DAYS} days: {} in {checks}\n\
          Label: {}\n",
+        style.bold(&format!("Suggestion {n} of {total}")),
         suggestion.kind,
         clean(&suggestion.looks_for),
-        proposal.breaks,
-        clean(&suggestion.label),
+        if proposal.breaks > 0 {
+            style.red(&breaks)
+        } else {
+            style.green(&breaks)
+        },
+        style.bold(&clean(&suggestion.label)),
     )
 }
 

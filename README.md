@@ -44,25 +44,29 @@ Here is a report, with invented numbers:
 $ yourowneval
 Last 30 days, 40 sessions
 
-BROKEN                                        main agent        subagents
-  No em dashes in replies (common check)      14 of 40          0 of 10
-    claude-opus-5-5                           14 of 40          no check
-    claude-sonnet-5-6                         no check          0 of 10
-  No console.log in TypeScript code           5 of 40           no check
-    A Claude Code hook can block this.
-  Never use npx                               8 of 140          5 of 20
-    claude-opus-5-5                           8 of 140          no check
-    claude-sonnet-5-6                         no check          5 of 20
-    A Claude Code hook can block this.
-  Do not edit files in dist                   4 of 80           no check
-    A Claude Code hook can block this.
-FOLLOWED
-  No co-author line in commits (common check) 0 of 20           no check
+BROKEN                                           main agent     subagents
+  4  No em dashes in replies (common check)      14 of 40       0 of 10
+       claude-opus-5-5                           14 of 40       no check
+       claude-sonnet-5-6                         no check       0 of 10
+  3  No console.log in TypeScript code           5 of 40        no check
+       A Claude Code hook can block this.
+  1  Never use npx                               8 of 140       5 of 20
+       claude-opus-5-5                           8 of 140       no check
+       claude-sonnet-5-6                         no check       5 of 20
+       A Claude Code hook can block this.
+  2  Do not edit files in dist                   4 of 80        no check
+       A Claude Code hook can block this.
 
-2 of 50 means 2 breaks in 50 checks.
+FOLLOWED
+  5  No co-author line in commits (common check) 0 of 20        no check
+
+14 of 40 means 14 breaks in 40 checks.
 A common check is not in your rule files. Claude was never told it.
-1 rule is not checked, because a script cannot check it: yourowneval rules
-See each break: yourowneval show no-em-dash
+
+Next
+  See each break of a rule        yourowneval show 4
+  Make a picture to share         yourowneval report --card my-rules.png
+  See the 1 unchecked rule        yourowneval rules
 ```
 
 A rule counts only in the sessions where Claude had it loaded. The main
@@ -98,16 +102,23 @@ check them, so yourowneval does not try. It keeps them in a list:
 
 ```console
 $ yourowneval rules
-Rules to check (5):
-  never-use-npx  Never use npx  (forbidden_command)
-  do-not-edit-dist  Do not edit files in dist  (protected_files)
-  no-console-log  No console.log in TypeScript code  (code_text)
-  no-em-dash  No em dashes in replies  (reply_text)
-  no-co-author  No co-author line in commits  (commit_message)
+CHECKED (5)
+  1  Never use npx                               commands
+  2  Do not edit files in dist                   file edits
+  3  No console.log in TypeScript code           code
+  4  No em dashes in replies                     replies
+  5  No co-author line in commits                commit messages
 
-Rules that are not checked (1):
-  Keep functions short.
+NOT CHECKED YET (1)
+  6  Keep functions short.
+
+Next
+  Read a rule in full             yourowneval show 6
 ```
+
+It lists the first 10 rules that are not checked. `yourowneval rules --all`
+lists all of them, and `yourowneval rules --full` prints the full text of
+each rule.
 
 `yourowneval init` suggests a rule only for a part of a file: a list item or
 a sentence in a form that it knows, about a clear command, path or text. It
@@ -121,11 +132,11 @@ can change that file by hand.
 ## See each break
 
 `yourowneval show` lists the breaks of one rule, newest first, with the text
-around each one:
+around each one. Give it the number of the rule, or its id:
 
 ```text
-$ yourowneval show never-use-npx --limit 2
-Never use npx
+$ yourowneval show 1 --limit 2
+1  Never use npx
 Id: never-use-npx
 Last 30 days: 13 breaks in 160 checks. Newest first.
 

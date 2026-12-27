@@ -5,6 +5,10 @@ This folder is `~/.yourowneval`, or the folder in `YOUROWNEVAL_HOME` when it
 is set. `yourowneval init` writes the file for you, and you can change it by
 hand. `yourowneval rules` lists what it holds.
 
+Each rule has a number: the rules of `[[rule]]` come first, in the order of
+the file, then the rules that are not checked. A number changes when
+`rules.toml` changes, so a script must use the id of a rule, not its number.
+
 There are seven types of rules. Each one is described below, with an example.
 
 ## The fields of a rule

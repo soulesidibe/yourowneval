@@ -1,6 +1,8 @@
 use super::*;
+use crate::layout::{strip, width};
 
 const PLAIN: Style = Style { color: false };
+const COLOR: Style = Style { color: true };
 
 fn cell(breaks: usize, checks: usize) -> Cell {
     Cell {
@@ -10,8 +12,9 @@ fn cell(breaks: usize, checks: usize) -> Cell {
     }
 }
 
-fn line(label: &str, id: &str, main: Cell, subagents: Cell) -> Line {
+fn line(number: usize, label: &str, id: &str, main: Cell, subagents: Cell) -> Line {
     Line {
+        number,
         label: label.to_string(),
         id: id.to_string(),
         common: false,
@@ -28,27 +31,29 @@ fn line(label: &str, id: &str, main: Cell, subagents: Cell) -> Line {
 /// too few checks. They are in the order of rules.toml.
 fn sample() -> Vec<Line> {
     let mut followed = line(
+        1,
         "Never edit generated files",
         "no-generated",
         cell(0, 341),
         cell(0, 1_204),
     );
     followed.hook = true;
-    let few = line("No WIP commits", "no-wip", cell(0, 3), cell(0, 5));
-    let mut npx = line("Never use npx", "no-npx", cell(9, 120), cell(2, 310));
+    let few = line(2, "No WIP commits", "no-wip", cell(0, 3), cell(0, 5));
+    let mut npx = line(4, "Never use npx", "no-npx", cell(9, 120), cell(2, 310));
     npx.hook = true;
     npx.models = vec![
         ("claude-opus-5-5".to_string(), cell(5, 80), cell(2, 300)),
         ("claude-sonnet-5-6".to_string(), cell(4, 40), cell(0, 10)),
     ];
     let mut dash = line(
+        3,
         "No em dashes in replies",
         "no-em-dash",
         cell(4, 2_310),
         cell(0, 0),
     );
     dash.common = true;
-    let mut shouting = line("No shouting", "no-shouting", cell(1, 900), cell(0, 0));
+    let mut shouting = line(5, "No shouting", "no-shouting", cell(1, 900), cell(0, 0));
     shouting.subagents.empty = "not loaded";
     vec![followed, few, dash, npx, shouting]
 }
@@ -59,49 +64,209 @@ fn full_report() {
     assert_eq!(
         text,
         "\
-BROKEN                                        main agent        subagents
-  Never use npx                               9 of 120          2 of 310
-    claude-opus-5-5                           5 of 80           2 of 300
-    claude-sonnet-5-6                         4 of 40           0 of 10
-    A Claude Code hook can block this.
-  No em dashes in replies (common check)      4 of 2,310        no check
-  No shouting                                 1 of 900          not loaded
-FOLLOWED
-  Never edit generated files                  0 of 341          0 of 1,204
-NOT ENOUGH DATA
-  No WIP commits                              0 of 3            0 of 5
+BROKEN                                           main agent     subagents
+  4  Never use npx                               9 of 120       2 of 310
+       claude-opus-5-5                           5 of 80        2 of 300
+       claude-sonnet-5-6                         4 of 40        0 of 10
+       A Claude Code hook can block this.
+  3  No em dashes in replies (common check)      4 of 2,310     no check
+  5  No shouting                                 1 of 900       not loaded
 
-2 of 50 means 2 breaks in 50 checks.
+FOLLOWED
+  1  Never edit generated files                  0 of 341       0 of 1,204
+
+NOT ENOUGH DATA
+  2  No WIP commits                              0 of 3         0 of 5
+
+9 of 120 means 9 breaks in 120 checks.
 A common check is not in your rule files. Claude was never told it.
-8 rules are not checked, because a script cannot check them: yourowneval rules
-See each break: yourowneval show no-npx
+
+Next
+  See each break of a rule        yourowneval show 4
+  Make a picture to share         yourowneval report --card my-rules.png
+  See the 8 unchecked rules       yourowneval rules
 "
     );
 }
 
+/// The report of the example: a broken rule with a hook, a rule broken by
+/// two models, and a followed rule.
+fn example() -> Vec<Line> {
+    let mut npx = line(
+        1,
+        "Never use npx",
+        "never-use-npx",
+        cell(8, 140),
+        cell(5, 20),
+    );
+    npx.models = vec![
+        ("claude-opus-5-5".to_string(), cell(8, 140), cell(0, 0)),
+        ("claude-sonnet-5-6".to_string(), cell(0, 0), cell(5, 20)),
+    ];
+    let mut log = line(
+        3,
+        "No console.log in TypeScript code",
+        "no-console-log",
+        cell(5, 40),
+        cell(0, 0),
+    );
+    log.hook = true;
+    let co_author = line(
+        5,
+        "No co-author line in commits",
+        "no-co-author",
+        cell(0, 20),
+        cell(0, 0),
+    );
+    vec![npx, log, co_author]
+}
+
+const EXAMPLE: &str = "\
+BROKEN                                           main agent     subagents
+  3  No console.log in TypeScript code           5 of 40        no check
+       A Claude Code hook can block this.
+  1  Never use npx                               8 of 140       5 of 20
+       claude-opus-5-5                           8 of 140       no check
+       claude-sonnet-5-6                         no check       5 of 20
+
+FOLLOWED
+  5  No co-author line in commits                0 of 20        no check
+
+5 of 40 means 5 breaks in 40 checks.
+
+Next
+  See each break of a rule        yourowneval show 3
+  Make a picture to share         yourowneval report --card my-rules.png
+  See the 12 unchecked rules      yourowneval rules
+";
+
+#[test]
+fn the_example_report() {
+    assert_eq!(render(&example(), 12, 30, PLAIN), EXAMPLE);
+}
+
+fn red(text: &str) -> String {
+    format!("\x1b[1;31m{text}\x1b[0m")
+}
+
+fn green(text: &str) -> String {
+    format!("\x1b[1;32m{text}\x1b[0m")
+}
+
+fn yellow(text: &str) -> String {
+    format!("\x1b[33m{text}\x1b[0m")
+}
+
+fn cyan(text: &str) -> String {
+    format!("\x1b[36m{text}\x1b[0m")
+}
+
+fn dim(text: &str) -> String {
+    format!("\x1b[2m{text}\x1b[0m")
+}
+
+fn bold(text: &str) -> String {
+    format!("\x1b[1m{text}\x1b[0m")
+}
+
+#[test]
+fn the_example_report_in_color() {
+    let gap = |n: usize| " ".repeat(n);
+    let expected = [
+        format!(
+            "{}{}{}{}{}",
+            red("BROKEN"),
+            gap(43),
+            dim("main agent"),
+            gap(5),
+            dim("subagents")
+        ),
+        format!(
+            "  {}  No console.log in TypeScript code{}{}{}{}",
+            yellow("3"),
+            gap(11),
+            red("5 of 40"),
+            gap(8),
+            dim("no check")
+        ),
+        "       A Claude Code hook can block this.".to_string(),
+        format!(
+            "  {}  Never use npx{}{}{}{}",
+            yellow("1"),
+            gap(31),
+            red("8 of 140"),
+            gap(7),
+            red("5 of 20")
+        ),
+        format!(
+            "       {}{}{}{}{}",
+            dim("claude-opus-5-5"),
+            gap(27),
+            red("8 of 140"),
+            gap(7),
+            dim("no check")
+        ),
+        format!(
+            "       {}{}{}{}{}",
+            dim("claude-sonnet-5-6"),
+            gap(25),
+            dim("no check"),
+            gap(7),
+            red("5 of 20")
+        ),
+        String::new(),
+        green("FOLLOWED"),
+        format!(
+            "  {}  No co-author line in commits{}{}{}{}",
+            yellow("5"),
+            gap(16),
+            green("0 of 20"),
+            gap(8),
+            dim("no check")
+        ),
+        String::new(),
+        dim("5 of 40 means 5 breaks in 40 checks."),
+        String::new(),
+        bold("Next"),
+        format!(
+            "  See each break of a rule        {}",
+            cyan("yourowneval show 3")
+        ),
+        format!(
+            "  Make a picture to share         {}",
+            cyan("yourowneval report --card my-rules.png")
+        ),
+        format!(
+            "  See the 12 unchecked rules      {}",
+            cyan("yourowneval rules")
+        ),
+    ]
+    .map(|line| line + "\n")
+    .concat();
+    let color = render(&example(), 12, 30, COLOR);
+    assert_eq!(color, expected);
+    assert_eq!(strip(&color), EXAMPLE);
+}
+
 #[test]
 fn full_report_in_color_has_the_same_text() {
-    let color = render(&sample(), 8, 30, Style { color: true });
-    assert!(color.contains("\x1b[1;31mBROKEN\x1b[0m"), "{color}");
-    assert!(color.contains("\x1b[1;32mFOLLOWED\x1b[0m"), "{color}");
-    assert!(color.contains("\x1b[1;31m9 of 120\x1b[0m"), "{color}");
-    let mut plain = String::new();
-    let mut rest = color.as_str();
-    while let Some(start) = rest.find('\x1b') {
-        plain.push_str(&rest[..start]);
-        let end = rest[start..].find('m').unwrap();
-        rest = &rest[start + end + 1..];
-    }
-    plain.push_str(rest);
-    assert_eq!(plain, render(&sample(), 8, 30, PLAIN));
+    let color = render(&sample(), 8, 30, COLOR);
+    assert!(color.contains(&bold("NOT ENOUGH DATA")), "{color}");
+    assert!(color.contains(&dim("not loaded")), "{color}");
+    // The counts of a rule with too few checks are not green.
+    assert!(
+        color.contains(&format!("{}{}", "0 of 3", " ".repeat(9))),
+        "{color}"
+    );
+    assert_eq!(strip(&color), render(&sample(), 8, 30, PLAIN));
 }
 
 #[test]
 fn the_highest_share_of_breaks_comes_first() {
     let lines = vec![
-        line("Few of many", "a", cell(5, 1_000), cell(0, 0)),
-        line("Many of few", "b", cell(3, 10), cell(0, 0)),
-        line("Half", "c", cell(1, 2), cell(0, 0)),
+        line(1, "Few of many", "a", cell(5, 1_000), cell(0, 0)),
+        line(2, "Many of few", "b", cell(3, 10), cell(0, 0)),
+        line(3, "Half", "c", cell(1, 2), cell(0, 0)),
     ];
     let text = render(&lines, 0, 30, PLAIN);
     let order: Vec<usize> = ["Half", "Many of few", "Few of many"]
@@ -110,14 +275,33 @@ fn the_highest_share_of_breaks_comes_first() {
         .collect();
     assert!(order.is_sorted(), "{text}");
     assert!(
-        text.ends_with("See each break: yourowneval show c\n"),
+        text.contains("1 of 2 means 1 break in 2 checks.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  See each break of a rule        yourowneval show 3\n"),
+        "{text}"
+    );
+    // With no unchecked rule, the last step is left out.
+    assert!(
+        text.ends_with("yourowneval report --card my-rules.png\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_counts_of_the_first_broken_line_may_be_those_of_the_subagents() {
+    let lines = vec![line(1, "Sub", "sub", cell(0, 7), cell(2, 3))];
+    let text = render(&lines, 0, 30, PLAIN);
+    assert!(
+        text.contains("2 of 3 means 2 breaks in 3 checks.\n"),
         "{text}"
     );
 }
 
 #[test]
 fn a_rule_with_one_break_is_broken_even_with_few_checks() {
-    let lines = vec![line("Once", "once", cell(1, 1), cell(0, 0))];
+    let lines = vec![line(1, "Once", "once", cell(1, 1), cell(0, 0))];
     let text = render(&lines, 0, 30, PLAIN);
     assert!(text.starts_with("BROKEN "), "{text}");
     assert!(!text.contains("NOT ENOUGH DATA"), "{text}");
@@ -126,60 +310,82 @@ fn a_rule_with_one_break_is_broken_even_with_few_checks() {
 #[test]
 fn ten_checks_with_no_break_are_enough() {
     let lines = vec![
-        line("Ten", "ten", cell(0, 4), cell(0, 6)),
-        line("Nine", "nine", cell(0, 9), cell(0, 0)),
+        line(1, "Ten", "ten", cell(0, 4), cell(0, 6)),
+        line(2, "Nine", "nine", cell(0, 9), cell(0, 0)),
     ];
-    let text = render(&lines, 0, 30, PLAIN);
+    let text = render(&lines, 1, 30, PLAIN);
     assert_eq!(
         text,
         "\
-FOLLOWED                                      main agent        subagents
-  Ten                                         0 of 4            0 of 6
+FOLLOWED                                         main agent     subagents
+  1  Ten                                         0 of 4         0 of 6
+
 NOT ENOUGH DATA
-  Nine                                        0 of 9            no check
+  2  Nine                                        0 of 9         no check
 
 2 of 50 means 2 breaks in 50 checks.
 No break. All 19 checks were followed.
+
+Next
+  Make a picture to share         yourowneval report --card my-rules.png
+  See the 1 unchecked rule        yourowneval rules
 "
     );
 }
 
 #[test]
 fn no_check_at_all_tells_to_read_a_longer_period() {
-    let lines = vec![line("Nothing", "nothing", cell(0, 0), cell(0, 0))];
+    let lines = vec![line(1, "Nothing", "nothing", cell(0, 0), cell(0, 0))];
     let text = render(&lines, 1, 7, PLAIN);
     assert!(
         text.ends_with(
-            "1 rule is not checked, because a script cannot check it: yourowneval rules\n\
-             No rule was checked in the last 7 days. Use --days to read a longer period.\n"
+            "  1  Nothing                                     no check       no check\n\
+             \n\
+             No rule was checked in the last 7 days. Use --days to read a longer period.\n\
+             \n\
+             Next\n\
+             \x20 See the 1 unchecked rule        yourowneval rules\n"
         ),
         "{text}"
     );
+    // With nothing to do next, there is no section "Next".
+    let text = render(&lines, 0, 7, PLAIN);
+    assert!(text.ends_with("longer period.\n"), "{text}");
 }
 
 #[test]
 fn every_line_fits_in_80_columns() {
     let long = "A very long label that goes on and on and does not stop anywhere soon";
-    let mut lines = vec![line(
-        long,
-        "long",
-        cell(12_345, 123_456),
-        cell(9_999, 99_999),
-    )];
-    lines[0].common = true;
-    lines[0].hook = true;
-    lines[0].models = vec![
-        (long.to_string(), cell(1, 2), cell(3, 4)),
-        ("claude-opus-5-5".to_string(), cell(1, 2), cell(3, 4)),
-    ];
-    let text = render(&lines, 1_000, 30, PLAIN);
+    let arabic = "لا تستخدم npx أبدا في أي مشروع من مشاريع الشركة لأن الأوامر تختلف كثيرا";
+    let chinese = "不要在生产环境中直接修改数据库的结构也不要删除任何表格";
+    let mut lines = Vec::new();
+    for n in 1..=1_200 {
+        let label = [long, arabic, chinese][n % 3];
+        let mut one = line(n, label, "long", cell(12_345, 123_456), cell(9_999, 99_999));
+        one.common = n % 2 == 0;
+        one.hook = true;
+        one.models = vec![
+            (label.to_string(), cell(1, 2), cell(3, 4)),
+            ("claude-opus-5-5".to_string(), cell(1, 2), cell(3, 4)),
+        ];
+        lines.push(one);
+    }
+    let text = render(&lines, 1_200, 30, PLAIN);
     for row in text.lines() {
-        assert!(row.chars().count() <= 80, "{row}");
+        assert!(width(row) <= 80, "{row}");
     }
     assert!(
-        text.contains("  A very long label that go... (common check) 12,345 of 123,456 9,999"),
+        text.contains(
+            "  1200  A very long label... (common check)    12,345 of 123,456 9,999 of 99,999\n"
+        ),
         "{text}"
     );
+    assert!(
+        text.contains("  See the 1,200 unchecked rules   yourowneval rules\n"),
+        "{text}"
+    );
+    // The labels start in the same column, whatever their number.
+    assert!(text.contains("\n     2  不要在生产环境"), "{text}");
 }
 
 #[test]
@@ -256,6 +462,7 @@ fn cells(row: &str) -> usize {
 #[test]
 fn a_label_with_a_bar_or_a_new_line_keeps_the_table() {
     let mut odd = line(
+        1,
         "Never | pipe\nor\r\n  break <!-- here",
         "odd",
         cell(1, 2),

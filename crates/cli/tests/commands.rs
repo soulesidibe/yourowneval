@@ -90,7 +90,7 @@ fn help_of_a_command_creates_nothing() {
     let home = FakeHome::new("help-show");
     let output = home.run(&["show", "--help"]);
     assert_eq!(output.status.code(), Some(0));
-    assert!(stdout(&output).contains("<RULE_ID>"));
+    assert!(stdout(&output).contains("<RULE>"));
     home.assert_empty();
 }
 
@@ -235,21 +235,25 @@ fn full_report() {
         "\
 Last 36,500 days, 1 session
 
-BROKEN                                        main agent        subagents
-  Never use npx                               1 of 2            1 of 1
-    claude-opus-5-5                           1 of 2            no check
-    claude-sonnet-5-6                         no check          1 of 1
-    A Claude Code hook can block this.
-  No em dashes in replies (common check)      1 of 1            0 of 1
-    claude-opus-5-5                           1 of 1            no check
-    claude-sonnet-5-6                         no check          0 of 1
-NOT ENOUGH DATA
-  Do not edit dist                            0 of 1            no check
+BROKEN                                           main agent     subagents
+  1  Never use npx                               1 of 2         1 of 1
+       claude-opus-5-5                           1 of 2         no check
+       claude-sonnet-5-6                         no check       1 of 1
+       A Claude Code hook can block this.
+  2  No em dashes in replies (common check)      1 of 1         0 of 1
+       claude-opus-5-5                           1 of 1         no check
+       claude-sonnet-5-6                         no check       0 of 1
 
-2 of 50 means 2 breaks in 50 checks.
+NOT ENOUGH DATA
+  3  Do not edit dist                            0 of 1         no check
+
+1 of 2 means 1 break in 2 checks.
 A common check is not in your rule files. Claude was never told it.
-1 rule is not checked, because a script cannot check it: yourowneval rules
-See each break: yourowneval show no-npx
+
+Next
+  See each break of a rule        yourowneval show 1
+  Make a picture to share         yourowneval report --card my-rules.png
+  See the 1 unchecked rule        yourowneval rules
 "
     );
     assert_no_path(&home, &output);
@@ -452,7 +456,7 @@ fn report_with_no_rule_to_check_shows_the_common_checks() {
         "\
 Last 36,500 days, 1 session
 
-No rule in rules.toml can be checked by a script.
+No rule in rules.toml is checked yet.
 yourowneval init can turn on three common checks:
   No em dashes in replies
   No co-author line in commits
@@ -471,13 +475,16 @@ fn report_with_no_break_counts_the_checks_that_were_followed() {
         "\
 Last 36,500 days, 1 session
 
-NOT ENOUGH DATA                               main agent        subagents
-  Never use npx                               0 of 2            0 of 1
-    claude-opus-5-5                           0 of 2            no check
-    claude-sonnet-5-6                         no check          0 of 1
+NOT ENOUGH DATA                                  main agent     subagents
+  1  Never use npx                               0 of 2         0 of 1
+       claude-opus-5-5                           0 of 2         no check
+       claude-sonnet-5-6                         no check       0 of 1
 
 2 of 50 means 2 breaks in 50 checks.
 No break. All 3 checks were followed.
+
+Next
+  Make a picture to share         yourowneval report --card my-rules.png
 "
     );
 }
@@ -499,7 +506,7 @@ fn show_lists_the_counts_and_the_breaks_of_a_rule() {
     assert_eq!(
         run_ok(&home, &["show", "no-npx", "--days", "36500"]),
         "\
-Never use npx
+1  Never use npx
 Id: no-npx
 Last 36,500 days: 2 breaks in 3 checks. Newest first.
 
@@ -521,8 +528,8 @@ fn show_lists_the_breaks_of_both_rules_with_the_same_check_once() {
     assert_eq!(
         text,
         "\
-Never use npx
-Ids: no-npx, never-npx. These rules check the same thing.
+1  Never use npx
+Ids: no-npx (1), never-npx (4). These rules check the same thing.
 Last 36,500 days: 2 breaks in 3 checks. Newest first.
 
 2026-12-01 09:06:00 UTC  claude-sonnet-5-6  subagent
@@ -550,7 +557,7 @@ fn show_tells_when_a_rule_is_not_from_a_rule_file() {
     assert_eq!(
         run_ok(&home, &["show", "no-em-dash", "--days", "36500"]),
         "\
-No em dashes in replies
+2  No em dashes in replies
 Id: no-em-dash
 A common check. It is not in your rule files, so Claude was never told it.
 Last 36,500 days: 1 break in 2 checks. Newest first.
@@ -566,7 +573,7 @@ fn show_tells_when_a_rule_has_no_break() {
     let home = home_with("show-no-break", RULES);
     assert_eq!(
         run_ok(&home, &["show", "no-dist", "--days", "36500"]),
-        "Do not edit dist\nId: no-dist\nNo break in the last 36,500 days, in 1 check.\n"
+        "3  Do not edit dist\nId: no-dist\nNo break in the last 36,500 days, in 1 check.\n"
     );
 }
 
@@ -759,7 +766,11 @@ fn init_without_a_terminal_prints_the_suggestions_and_changes_nothing() {
         "{text}"
     );
     assert!(text.contains("\nSuggestion 2 of 2\n"), "{text}");
-    assert!(text.contains("- Never use global state.\n"), "{text}");
+    // Nothing is saved, so the new rule has no number.
+    assert!(
+        text.contains("\n1 new rule is not checked yet.\n  Never use global state.\n"),
+        "{text}"
+    );
     assert!(!text.contains("never-a-rule"), "{text}");
     assert!(
         text.ends_with("or add --yes to accept all suggestions.\n"),
@@ -776,8 +787,13 @@ fn init_yes_saves_everything_and_a_second_run_asks_only_about_new_rules() {
     assert_eq!(stderr(&output), "");
     assert_eq!(output.status.code(), Some(0));
     assert!(
-        stdout(&output)
-            .ends_with("Saved in rules.toml: 2 rules to check, 1 rule that is not checked.\n"),
+        stdout(&output).ends_with(
+            "\n  2  rules are checked\n  1  new rule is not checked yet\n\n\
+             \x20 3  Never use global state.\n\n\
+             Next\n\
+             \x20 See your report                 yourowneval\n\
+             \x20 Read a rule in full             yourowneval show 3\n"
+        ),
         "{}",
         stdout(&output)
     );
@@ -792,11 +808,13 @@ fn init_yes_saves_everything_and_a_second_run_asks_only_about_new_rules() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         stdout(&output),
-        "Rules to check (2):\n\
-         \x20 never-use-npx  Never use npx  (forbidden_command)\n\
-         \x20 do-not-edit-files-in-dist  Do not edit files in `dist/`  (protected_files)\n\
-         \nRules that are not checked (1):\n\
-         \x20 Never use global state.\n"
+        "CHECKED (2)\n\
+         \x20 1  Never use npx                               commands\n\
+         \x20 2  Do not edit files in `dist/`                file edits\n\
+         \nNOT CHECKED YET (1)\n\
+         \x20 3  Never use global state.\n\
+         \nNext\n\
+         \x20 Read a rule in full             yourowneval show 3\n"
     );
 
     let saved = fs::read_to_string(home.path.join("eval/rules.toml")).unwrap();
@@ -837,7 +855,7 @@ fn init_with_only_judgment_rules_offers_the_common_checks() {
     let text = stdout(&output);
     assert!(
         text.starts_with(
-            "Read 1 rule file.\nNo rule in your rule files can be checked by a script.\n\
+            "Read 1 rule file.\nNo rule in your rule files can be checked yet.\n\
              Here are common checks that you can turn on.\n"
         ),
         "{text}"
@@ -847,7 +865,7 @@ fn init_with_only_judgment_rules_offers_the_common_checks() {
         text.contains("Label: No git commit --no-verify\n"),
         "{text}"
     );
-    assert!(text.contains("- Keep functions short.\n"), "{text}");
+    assert!(text.contains("\n  Keep functions short.\n"), "{text}");
 
     let output = home.run(&["init", "--yes"]);
     assert_eq!(output.status.code(), Some(0));
@@ -1100,7 +1118,10 @@ fn an_agent_rule_saved_by_an_older_version_is_suggested_and_counted() {
     );
     // The saved judgment texts are not saved again.
     assert!(
-        text.ends_with("Saved in rules.toml: 1 rule to check.\n"),
+        text.ends_with(
+            "  1  rule is checked\n  0  new rules are not checked yet\n\n\
+             Next\n  See your report                 yourowneval\n"
+        ),
         "{text}"
     );
     assert_no_path(&home, &output);
@@ -1110,10 +1131,12 @@ fn an_agent_rule_saved_by_an_older_version_is_suggested_and_counted() {
     // The judgment text that is now a rule is not listed or counted.
     assert_eq!(
         run_ok(&home, &["rules"]),
-        "Rules to check (1):\n\
-         \x20 go-files-only-by-go-expert  Go files only by go-expert  (agent_files)\n\
-         \nRules that are not checked (1):\n\
-         \x20 Keep functions short.\n"
+        "CHECKED (1)\n\
+         \x20 1  Go files only by go-expert                  file edits\n\
+         \nNOT CHECKED YET (1)\n\
+         \x20 2  Keep functions short.\n\
+         \nNext\n\
+         \x20 Read a rule in full             yourowneval show 2\n"
     );
 
     // The edit of the subagent counts for the main agent. The report holds
@@ -1121,13 +1144,11 @@ fn an_agent_rule_saved_by_an_older_version_is_suggested_and_counted() {
     let report = run_ok(&home, &[]);
     assert!(
         report
-            .contains("  Go files only by go-expert                  1 of 1            no check\n"),
+            .contains("  1  Go files only by go-expert                  1 of 1         no check\n"),
         "{report}"
     );
     assert!(
-        report.contains(
-            "1 rule is not checked, because a script cannot check it: yourowneval rules\n"
-        ),
+        report.contains("  See the 1 unchecked rule        yourowneval rules\n"),
         "{report}"
     );
     assert!(!report.contains("general-purpose"), "{report}");
@@ -1251,7 +1272,10 @@ fn a_root_rule_saved_by_an_older_version_is_suggested_and_counted() {
         "{text}"
     );
     assert!(
-        text.ends_with("Saved in rules.toml: 1 rule to check.\n"),
+        text.ends_with(
+            "  2  rules are checked\n  0  new rules are not checked yet\n\n\
+             Next\n  See your report                 yourowneval\n"
+        ),
         "{text}"
     );
     assert_no_path(&home, &output);

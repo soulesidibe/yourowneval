@@ -201,7 +201,7 @@ fn a_deleted_log_keeps_its_week() {
         "{text}"
     );
     assert!(
-        text.contains("  claude-opus-5-5 (0 of 2 weeks count)        2 of 6            no check\n"),
+        text.contains("       claude-opus-5-5 (0 of 2 weeks count)      2 of 6         no check\n"),
         "{text}"
     );
 }
@@ -331,13 +331,13 @@ fn all_shows_each_model_and_the_weeks_it_still_needs() {
     assert_eq!(
         text,
         "All saved weeks: 2026-W49 to 2026-W50\n\n\
-         \x20                                             main agent        subagents\n\
-         Never use npx (common check)                  2 of 24           no check\n\
-         \x20 claude-opus-5-5 (1 of 1 week counts)        1 of 21           no check\n\
-         \x20 claude-sonnet-5-6 (0 of 1 week counts)      1 of 3            no check\n\
-         \x20 Needs 4 more weeks on claude-opus-5-5 before a comparison.\n\
-         \x20 Needs 5 more weeks on claude-sonnet-5-6 before a comparison.\n\
-         \n2 of 50 means 2 breaks in 50 checks.\n\
+         BROKEN                                           main agent     subagents\n\
+         \x20 1  Never use npx (common check)                2 of 24        no check\n\
+         \x20      claude-opus-5-5 (1 of 1 week counts)      1 of 21        no check\n\
+         \x20      claude-sonnet-5-6 (0 of 1 week counts)    1 of 3         no check\n\
+         \x20      Needs 4 more weeks on claude-opus-5-5 before a comparison.\n\
+         \x20      Needs 5 more weeks on claude-sonnet-5-6 before a comparison.\n\
+         \n2 of 24 means 2 breaks in 24 checks.\n\
          A common check is not in your rule files. Claude was never told it.\n\
          A week counts for a comparison when it has at least 20 checks.\n"
     );

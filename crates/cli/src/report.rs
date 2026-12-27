@@ -13,14 +13,17 @@ use yourowneval_core::paths;
 use yourowneval_core::rules::{self, Check, Rule};
 use yourowneval_core::text::{changes_direction, clean};
 
+use crate::layout::{COLUMNS, digits, fit, next, rule_number, width};
 use crate::{Style, card, json, number, plural};
 
 /// Fewer checks than this, with no break, say nothing yet.
 pub const ENOUGH: usize = 10;
 
 /// Where the columns start, so that the report fits in 80 columns.
-pub const LABEL: usize = 46;
-pub const MAIN: usize = 18;
+pub const LABEL: usize = 49;
+pub const MAIN: usize = 15;
+
+const TITLES: [&str; 3] = ["BROKEN", "FOLLOWED", "NOT ENOUGH DATA"];
 
 const NO_LOG: &str = "No Claude Code log was found.\n\
                       If your logs are in another folder, use --logs <folder>.\n";
@@ -107,7 +110,7 @@ pub fn run(
             return json::render(&results, &input, with_text);
         }
         Format::Card { .. } if file.rules.is_empty() => {
-            return Err("No rule in rules.toml can be checked by a script.".to_string());
+            return Err("No rule in rules.toml is checked yet.".to_string());
         }
         Format::Card {
             file: png,
@@ -134,7 +137,7 @@ pub fn run(
         }
         Format::Markdown => {
             let results = check_merged(&file.rules, &logs.events, paths::home_folder().as_deref());
-            let lines: Vec<Line> = results.iter().map(Line::new).collect();
+            let lines = lines(&results, &file.rules);
             return Ok(markdown(
                 &lines,
                 file.unchecked().len(),
@@ -147,7 +150,7 @@ pub fn run(
     }
     let mut out = header(days, sessions);
     if file.rules.is_empty() {
-        out.push_str("No rule in rules.toml can be checked by a script.\n");
+        out.push_str("No rule in rules.toml is checked yet.\n");
         out.push_str("yourowneval init can turn on three common checks:\n");
         for common in &COMMON {
             out.push_str(&format!("  {}\n", common.label));
@@ -160,12 +163,28 @@ pub fn run(
         return Ok(out);
     }
     let results = check_merged(&file.rules, &logs.events, paths::home_folder().as_deref());
-    let lines: Vec<Line> = results.iter().map(Line::new).collect();
+    let lines = lines(&results, &file.rules);
     out.push_str(&render(&lines, file.unchecked().len(), days, style));
     Ok(out)
 }
 
-/// The sentence about the rules that are not checked, without its end.
+/// The number of a rule: its place in rules.toml, from 1. The rules that
+/// are not checked come after the checked ones.
+pub fn number_of(rules: &[Rule], id: &str) -> usize {
+    rules
+        .iter()
+        .position(|rule| rule.id == id)
+        .map_or(0, |i| i + 1)
+}
+
+fn lines(results: &[RuleResult], rules: &[Rule]) -> Vec<Line> {
+    results
+        .iter()
+        .map(|result| Line::new(result, number_of(rules, &result.rule.id)))
+        .collect()
+}
+
+/// The sentence of the Markdown about the rules that are not checked.
 fn not_checked(count: usize) -> Option<String> {
     match count {
         0 => None,
@@ -195,6 +214,8 @@ fn sessions(events: &[Event]) -> usize {
 /// One rule of the report, or several rules with the same check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
+    /// The number of the first rule of the line.
+    pub number: usize,
     pub label: String,
     pub id: String,
     /// Not from a rule file: Claude was never told this rule.
@@ -218,7 +239,7 @@ pub struct Cell {
 }
 
 impl Line {
-    fn new(result: &RuleResult) -> Line {
+    fn new(result: &RuleResult, number: usize) -> Line {
         let common = std::iter::once(result.rule)
             .chain(result.merged.iter().copied())
             .all(|rule| rule.text.is_none());
@@ -255,6 +276,7 @@ impl Line {
             .map(|(model, (main, sub))| (model.to_string(), main, sub))
             .collect();
         Line {
+            number,
             label: result.rule.label.clone(),
             id: result.rule.id.clone(),
             common,
@@ -280,6 +302,19 @@ impl Line {
     fn breaks(&self) -> usize {
         self.main.breaks + self.subagents.breaks
     }
+
+    fn counts(&self) -> (usize, usize) {
+        (self.breaks(), self.checks())
+    }
+
+    /// The cell that has a break, the main agent first.
+    fn first_break(&self) -> Cell {
+        if self.main.breaks > 0 {
+            self.main
+        } else {
+            self.subagents
+        }
+    }
 }
 
 impl Cell {
@@ -300,21 +335,23 @@ impl Cell {
     }
 }
 
-/// The broken lines, the followed lines and the lines with too few checks.
-fn sections(lines: &[Line]) -> (Vec<&Line>, Vec<&Line>, Vec<&Line>) {
-    let mut broken: Vec<&Line> = lines.iter().filter(|l| l.breaks() > 0).collect();
-    // The highest share of breaks first. Stable, so equal lines keep the
+/// The broken items, the followed items and the items with too few checks.
+/// `counts` gives the breaks and the checks of an item.
+pub fn sections<T>(items: &[T], counts: impl Fn(&T) -> (usize, usize)) -> [Vec<&T>; 3] {
+    let mut broken: Vec<&T> = items.iter().filter(|i| counts(i).0 > 0).collect();
+    // The highest share of breaks first. Stable, so equal items keep the
     // order of rules.toml.
     broken.sort_by(|a, b| {
-        (b.breaks() * a.checks())
-            .cmp(&(a.breaks() * b.checks()))
-            .then(b.breaks().cmp(&a.breaks()))
+        let ((a_breaks, a_checks), (b_breaks, b_checks)) = (counts(a), counts(b));
+        (b_breaks * a_checks)
+            .cmp(&(a_breaks * b_checks))
+            .then(b_breaks.cmp(&a_breaks))
     });
-    let (followed, few): (Vec<&Line>, Vec<&Line>) = lines
+    let (followed, few): (Vec<&T>, Vec<&T>) = items
         .iter()
-        .filter(|l| l.breaks() == 0)
-        .partition(|l| l.checks() >= ENOUGH);
-    (broken, followed, few)
+        .filter(|i| counts(i).0 == 0)
+        .partition(|i| counts(i).1 >= ENOUGH);
+    [broken, followed, few]
 }
 
 /// The report as a Markdown table, to paste in an issue or a post. It holds
@@ -326,7 +363,7 @@ pub fn markdown(
     sessions: usize,
     with_text: bool,
 ) -> String {
-    let (broken, followed, few) = sections(lines);
+    let [broken, followed, few] = sections(lines, Line::counts);
     let mut out = header(days, sessions);
     let mut titles = vec!["Result", "Rule"];
     if with_text {
@@ -424,128 +461,184 @@ fn markdown_text(text: &str) -> String {
     out
 }
 
-/// The sections of the report and the next step.
+/// The sections of the report, a few sentences, and the next steps.
 pub fn render(lines: &[Line], judgment: usize, days: u32, style: Style) -> String {
-    let (broken, followed, few) = sections(lines);
-
+    let sections = sections(lines, Line::counts);
+    let digits = lines.iter().map(|l| digits(l.number)).max().unwrap_or(1);
     let mut out = String::new();
-    let mut first = true;
-    for (title, lines) in [
-        ("BROKEN", &broken),
-        ("FOLLOWED", &followed),
-        ("NOT ENOUGH DATA", &few),
-    ] {
-        if lines.is_empty() {
+    for (index, section) in sections.iter().enumerate() {
+        if section.is_empty() {
             continue;
         }
-        let styled = match title {
-            "BROKEN" => style.red(title),
-            "FOLLOWED" => style.green(title),
-            _ => style.bold(title),
-        };
-        if first {
-            let space = " ".repeat(LABEL - title.len());
-            out.push_str(&format!(
-                "{styled}{space}{}subagents\n",
-                pad("main agent", MAIN)
-            ));
-            first = false;
-        } else {
-            out.push_str(&format!("{styled}\n"));
+        if !out.is_empty() {
+            out.push('\n');
         }
-        for line in lines.iter() {
+        out.push_str(&title(index, out.is_empty(), style));
+        for line in section {
+            let start = format!("  {}  ", rule_number(line.number, digits, style));
+            let label = Label::Rule {
+                text: &line.label,
+                common: line.common,
+                followed: index == 1,
+            };
             out.push_str(&row(
-                2,
-                &line.label,
-                line.common,
-                line.main,
-                line.subagents,
+                &start,
+                digits + 4,
+                label,
+                [line.main, line.subagents],
                 style,
             ));
+            let indent = " ".repeat(digits + 6);
             for (model, main, sub) in &line.models {
-                out.push_str(&row(4, model, false, *main, *sub, style));
+                out.push_str(&row(
+                    &indent,
+                    digits + 6,
+                    Label::Model(model),
+                    [*main, *sub],
+                    style,
+                ));
             }
             if line.hook && line.breaks() > 0 {
-                out.push_str("    A Claude Code hook can block this.\n");
+                out.push_str(&format!("{indent}A Claude Code hook can block this.\n"));
             }
         }
     }
 
+    let broken = &sections[0];
     let checks: usize = lines.iter().map(Line::checks).sum();
     out.push('\n');
     if checks > 0 {
-        out.push_str("2 of 50 means 2 breaks in 50 checks.\n");
+        let first = broken.first().map(|line| line.first_break());
+        out.push_str(&format!("{}\n", style.dim(&counts_sentence(first))));
     }
     if lines.iter().any(|l| l.common) {
         out.push_str("A common check is not in your rule files. Claude was never told it.\n");
     }
-    if let Some(sentence) = not_checked(judgment) {
-        let line = format!("{sentence}: yourowneval rules");
-        // From 1,000 rules, the line would not fit in 80 columns.
-        if line.chars().count() <= 80 {
-            out.push_str(&format!("{line}\n"));
+    if broken.is_empty() {
+        if checks == 0 {
+            out.push_str(&format!(
+                "No rule was checked in the last {}. Use --days to read a longer period.\n",
+                plural(days as usize, "day", "days")
+            ));
         } else {
-            out.push_str(&format!("{sentence}.\nSee them: yourowneval rules\n"));
+            out.push_str(&style.green(&format!(
+                "No break. {} followed.",
+                match checks {
+                    1 => "The 1 check was".to_string(),
+                    n => format!("All {} checks were", number(n)),
+                }
+            )));
+            out.push('\n');
         }
     }
-    match broken.first() {
-        Some(line) => out.push_str(&format!("See each break: yourowneval show {}\n", line.id)),
-        None if checks == 0 => out.push_str(&format!(
-            "No rule was checked in the last {}. Use --days to read a longer period.\n",
-            plural(days as usize, "day", "days")
-        )),
-        None => out.push_str(&style.green(&format!(
-            "No break. {} followed.\n",
-            match checks {
-                1 => "The 1 check was".to_string(),
-                n => format!("All {} checks were", number(n)),
-            }
-        ))),
+
+    let unchecked = format!(
+        "See the {}",
+        plural(judgment, "unchecked rule", "unchecked rules")
+    );
+    let mut steps = Vec::new();
+    if let Some(line) = broken.first() {
+        steps.push((
+            "See each break of a rule",
+            format!("yourowneval show {}", line.number),
+        ));
     }
+    if checks > 0 {
+        steps.push((
+            "Make a picture to share",
+            "yourowneval report --card my-rules.png".to_string(),
+        ));
+    }
+    if judgment > 0 {
+        steps.push((unchecked.as_str(), "yourowneval rules".to_string()));
+    }
+    out.push_str(&next(&steps, style));
     out
 }
 
-pub fn row(
-    indent: usize,
-    label: &str,
-    common: bool,
-    main: Cell,
-    sub: Cell,
-    style: Style,
-) -> String {
-    let mark = if common { " (common check)" } else { "" };
-    let room = LABEL - indent - 1 - mark.chars().count();
-    // Cleaned before it is measured, so that the columns stay in place.
-    let label = format!("{}{mark}", cut(&clean(label), room));
-    let cell = |cell: Cell, width: usize| {
-        let text = cell.text();
-        let space = " ".repeat(width.saturating_sub(text.chars().count()));
-        if cell.breaks > 0 {
-            format!("{}{space}", style.red(&text))
-        } else {
-            format!("{text}{space}")
-        }
-    };
+/// The sentence that explains the counts, with the counts of the first
+/// broken line when there is one.
+pub fn counts_sentence(cell: Option<Cell>) -> String {
+    let (breaks, checks) = cell.map_or((2, 50), |cell| (cell.breaks, cell.checks));
     format!(
-        "{}{}{}{}\n",
-        " ".repeat(indent),
-        pad(&label, LABEL - indent),
-        cell(main, MAIN),
-        cell(sub, 0),
+        "{} of {} means {} in {}.",
+        number(breaks),
+        number(checks),
+        plural(breaks, "break", "breaks"),
+        plural(checks, "check", "checks")
     )
 }
 
-pub fn pad(text: &str, width: usize) -> String {
-    format!("{text:<width$}")
+/// The title of a section. The first one also has the titles of the
+/// columns.
+pub fn title(index: usize, first: bool, style: Style) -> String {
+    let title = TITLES[index];
+    let painted = match index {
+        0 => style.red(title),
+        1 => style.green(title),
+        _ => style.bold(title),
+    };
+    if !first {
+        return format!("{painted}\n");
+    }
+    format!(
+        "{painted}{}{}{}{}\n",
+        " ".repeat(LABEL - title.len()),
+        style.dim("main agent"),
+        " ".repeat(MAIN - "main agent".len()),
+        style.dim("subagents")
+    )
 }
 
-/// At most `max` characters, with `...` when the text was cut.
-pub fn cut(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let short: String = text.chars().take(max.saturating_sub(3)).collect();
-    format!("{}...", short.trim_end())
+/// What a row of the report is about.
+pub enum Label<'a> {
+    Rule {
+        text: &'a str,
+        common: bool,
+        /// In the section of the followed rules, so its counts are green.
+        followed: bool,
+    },
+    Model(&'a str),
+}
+
+/// One row: `start`, which takes `indent` columns, the label, and the counts
+/// of the main agent and of the subagents. The label is cut so that the row
+/// fits in 80 columns, also with very large counts.
+pub fn row(start: &str, indent: usize, label: Label, cells: [Cell; 2], style: Style) -> String {
+    let model = matches!(label, Label::Model(_));
+    let (text, mark, followed) = match label {
+        Label::Rule {
+            text,
+            common,
+            followed,
+        } => (text, if common { " (common check)" } else { "" }, followed),
+        Label::Model(text) => (text, "", false),
+    };
+    let [main, sub] = cells.map(|cell| cell.text());
+    let main_width = MAIN.max(width(&main) + 1);
+    let end = LABEL.min(COLUMNS.saturating_sub(main_width + width(&sub)));
+    let room = end.saturating_sub(indent + 1 + width(mark));
+    // Cleaned and measured before the color is added.
+    let label = format!("{}{mark}", fit(&clean(text), room));
+    let space = " ".repeat(end.saturating_sub(indent + width(&label)));
+    let label = if model { style.dim(&label) } else { label };
+    let paint = |cell: Cell, text: &str| {
+        if cell.breaks > 0 {
+            style.red(text)
+        } else if cell.checks == 0 {
+            style.dim(text)
+        } else if followed {
+            style.green(text)
+        } else {
+            text.to_string()
+        }
+    };
+    format!(
+        "{start}{label}{space}{}{}{}\n",
+        paint(cells[0], &main),
+        " ".repeat(main_width - width(&main)),
+        paint(cells[1], &sub),
+    )
 }
 
 #[cfg(test)]

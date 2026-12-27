@@ -164,11 +164,11 @@ fn no_output_prints_a_character_that_drives_the_terminal() {
     let text = home.clean_run(&["init"]);
     assert!(text.contains("Rule: Never use npx (?]0;x"), "{text}");
     assert!(text.contains("Label: Never write \"?]0;x"), "{text}");
-    assert!(text.contains("- Keep ?]0;x"), "{text}");
+    assert!(text.contains("\n  Keep ?]0;x"), "{text}");
     assert!(!home.path.join("eval/rules.toml").exists());
 
     let text = home.clean_run(&["init", "--yes"]);
-    assert!(text.contains("Saved in rules.toml"), "{text}");
+    assert!(text.contains(" checked\n"), "{text}");
     home.save_rules();
 
     let days = ["--days", "36500"];
@@ -178,11 +178,18 @@ fn no_output_prints_a_character_that_drives_the_terminal() {
         &["report", "--markdown"],
         &["report", "--markdown", "--with-rule-text"],
         &["rules"],
+        &["rules", "--all"],
+        &["rules", "--full"],
     ]
     .iter()
     .map(|args| args.iter().map(|a| a.to_string()).collect())
     .collect();
-    for id in home.ids() {
+    let ids = home.ids();
+    // The numbers after the ids are the rules that are not checked.
+    for number in 1..=ids.len() + 1 {
+        commands.push(vec!["show".to_string(), number.to_string()]);
+    }
+    for id in ids {
         commands.push(vec!["show".to_string(), id]);
     }
     for args in commands {

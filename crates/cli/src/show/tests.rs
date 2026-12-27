@@ -5,6 +5,7 @@ use yourowneval_core::logs::{IsoWeek, Timestamp};
 use yourowneval_core::rules::parse;
 
 use super::*;
+use crate::layout::{strip, width};
 
 const PLAIN: Style = Style { color: false };
 
@@ -31,7 +32,7 @@ fn a_long_snippet_is_cut_on_both_sides_to_fit() {
     let before = "a".repeat(200);
     let after = "b".repeat(200);
     let text = snippet(&found(&before, "npx", &after), PLAIN);
-    assert_eq!(text.chars().count(), WIDTH);
+    assert_eq!(width(&text), WIDTH);
     assert!(text.starts_with("...aaa"), "{text}");
     assert!(text.ends_with("bbb..."), "{text}");
     assert!(text.contains("anpxb"), "{text}");
@@ -103,7 +104,7 @@ files = ["server/**"]
             loaded_main: true,
             loaded_subagent: false,
         };
-        let text = render(&result, 30, 10, PLAIN);
+        let text = render(&result, &rules, 30, 10, PLAIN);
         let line = text.lines().last().unwrap();
         assert!(line.ends_with("/server/handlers/api.go"), "{line}");
         assert!(line.starts_with(&format!("  {before}...")), "{line}");
@@ -160,10 +161,10 @@ fn breaks_are_listed_newest_first_up_to_the_limit() {
         loaded_subagent: true,
     };
     assert_eq!(
-        render(&result, 30, 2, PLAIN),
+        render(&result, &rules, 30, 2, PLAIN),
         "\
-No em dashes
-Ids: no-em-dash, never-em-dash. These rules check the same thing.
+1  No em dashes
+Ids: no-em-dash (1), never-em-dash (2). These rules check the same thing.
 A common check. It is not in your rule files, so Claude was never told it.
 Last 30 days: 3 breaks in 40 checks. Newest first.
 
@@ -176,4 +177,124 @@ Last 30 days: 3 breaks in 40 checks. Newest first.
 Showing 2 of 3 breaks. Use --limit 3 to see all.
 "
     );
+}
+
+const NUMBERED: &str = r#"
+[[rule]]
+id = "never-use-npx"
+label = "Never use npx"
+type = "forbidden_command"
+commands = ["npx"]
+
+[[rule]]
+id = "no-em-dash"
+label = "No em dashes"
+type = "reply_text"
+forbidden = ["\u2014"]
+
+[[rule]]
+id = "1"
+label = "No tabs"
+type = "reply_text"
+forbidden = ["\t"]
+
+[[judgment]]
+text = "Keep functions short."
+"#;
+
+#[test]
+fn a_rule_is_found_by_its_number_or_its_id() {
+    let file = parse(NUMBERED).unwrap();
+    assert_eq!(find(&file, "2"), Ok(Target::Checked("no-em-dash")));
+    assert_eq!(
+        find(&file, "never-use-npx"),
+        Ok(Target::Checked("never-use-npx"))
+    );
+    // An id made of digits wins over a number.
+    assert_eq!(find(&file, "1"), Ok(Target::Checked("1")));
+    assert_eq!(find(&file, "3"), Ok(Target::Checked("1")));
+    assert_eq!(
+        find(&file, "4"),
+        Ok(Target::Unchecked(4, "Keep functions short."))
+    );
+    for number in ["0", "5", "90", "99999999999999999999999"] {
+        assert_eq!(
+            find(&file, number),
+            Err(format!(
+                "No rule has the number {number}. See the numbers: yourowneval rules"
+            ))
+        );
+    }
+    assert_eq!(
+        find(&file, "no-tabs"),
+        Err("No rule has the id no-tabs in rules.toml.".to_string())
+    );
+    assert_eq!(
+        find(&file, "+2"),
+        Err("No rule has the id +2 in rules.toml.".to_string())
+    );
+}
+
+#[test]
+fn a_rule_that_is_not_checked_shows_its_full_text() {
+    let text = "Keep functions short.\n\n- Even **tests**, with a very long line that goes on and on well past eighty columns.";
+    let plain = unchecked(7, text, PLAIN);
+    assert_eq!(
+        plain,
+        "Rule 7 is not checked yet. Here is its full text:\n\n\
+         Keep functions short.\n\n\
+         - Even **tests**, with a very long line that goes on and on well past eighty columns.\n"
+    );
+    let color = unchecked(7, text, Style { color: true });
+    assert!(color.starts_with("Rule \x1b[33m7\x1b[0m is not"), "{color}");
+    assert_eq!(strip(&color), plain);
+}
+
+fn one_break(model: &str, matched: &str) -> String {
+    let rules = parse(RULES).unwrap().rules;
+    let mut found = found("before ", matched, " after");
+    found.model = model.to_string();
+    let result = RuleResult {
+        rule: &rules[0],
+        merged: Vec::new(),
+        groups: BTreeMap::new(),
+        totals: BTreeMap::new(),
+        breaks: vec![found],
+        loaded_main: true,
+        loaded_subagent: false,
+    };
+    render(&result, &rules, 30, 10, Style { color: true })
+}
+
+#[test]
+fn show_in_color() {
+    let color = one_break("claude-opus-5-5", "\u{2014}");
+    assert_eq!(
+        color,
+        "\x1b[33m1\x1b[0m  \x1b[1mNo em dashes\x1b[0m\n\
+         Id: no-em-dash\n\
+         A common check. It is not in your rules files, so Claude was never told it.\n\
+         Last 30 days: 1 break in 0 checks. Newest first.\n\
+         \n2026-12-01 09:01:00 UTC  \x1b[2mclaude-opus-5-5\x1b[0m  main agent\n\
+         \x20 before \x1b[1;31m\u{2014}\x1b[0m after\n"
+            .replace("rules files", "rule files")
+    );
+}
+
+#[test]
+fn every_line_of_show_fits_in_80_columns() {
+    let long_model = "claude-model-with-a-name-that-is-much-too-long-to-fit-in-the-line";
+    for matched in [
+        "不要在生产环境中直接修改数据库的结构也不要删除任何表格或者任何数据和索引不要在生产环境中",
+        "لا تستخدم npx أبدا في أي مشروع من مشاريع الشركة لأن الأوامر تختلف كثيرا بين الأجهزة",
+    ] {
+        let text = strip(&one_break(long_model, matched));
+        for line in text.lines() {
+            assert!(width(line) <= 80, "{line}");
+        }
+        assert!(
+            text.contains("claude-model-with-a-name-that-is-much-to...  main agent"),
+            "{text}"
+        );
+    }
 }

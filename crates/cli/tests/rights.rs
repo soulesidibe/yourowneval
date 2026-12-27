@@ -52,7 +52,7 @@ impl Home {
     /// Saves rules.toml with init, then the totals with a report.
     fn save(&self, tool_home: Option<&Path>) {
         let text = self.run(tool_home, &["init", "--yes"]);
-        assert!(text.contains("Saved in rules.toml"), "{text}");
+        assert!(text.contains(" checked\n"), "{text}");
         let text = self.run(tool_home, &["--days", "36500"]);
         assert!(text.contains("No git commit --no-verify"), "{text}");
     }

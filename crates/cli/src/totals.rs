@@ -13,7 +13,8 @@ use yourowneval_core::text::clean;
 use yourowneval_core::totals::{self, AgentKind, RuleTotals, Saved};
 
 use crate::Style;
-use crate::report::{Cell, LABEL, MAIN, cut, pad, row};
+use crate::layout::{digits, fit, rule_number};
+use crate::report::{Cell, LABEL, Label, counts_sentence, row, sections, title};
 
 /// A model needs this many weeks with enough checks before a comparison.
 const WEEKS: usize = 5;
@@ -83,65 +84,96 @@ pub fn render(rules: &[Rule], totals: &BTreeMap<String, RuleTotals>, style: Styl
         return "No week is saved yet.\n".to_string();
     };
     let mut out = if first == last {
-        format!("All saved weeks: {first}\n\n")
+        format!("All saved weeks: {first}\n")
     } else {
-        format!("All saved weeks: {first} to {last}\n\n")
+        format!("All saved weeks: {first} to {last}\n")
     };
-    out.push_str(&format!(
-        "{}{}subagents\n",
-        " ".repeat(LABEL),
-        pad("main agent", MAIN)
-    ));
+    // Only the rules of rules.toml are shown, as the totals hold no label.
     let empty = RuleTotals::default();
-    for rule in rules {
-        let totals = totals.get(&rule.id).unwrap_or(&empty);
-        let models = models(totals);
-        let all = |main: bool| {
-            models
-                .values()
-                .map(|m| if main { m.main } else { m.subagents })
-                .fold(Cell::empty("no check"), add)
-        };
-        out.push_str(&row(
-            0,
-            &rule.label,
-            rule.text.is_none(),
-            all(true),
-            all(false),
-            style,
-        ));
-        for (name, model) in &models {
-            // The weeks that count, so that a reader sees why more are needed.
-            let weeks = format!(
-                "({} of {})",
-                crate::number(model.full()),
-                crate::plural(model.weeks.len(), "week counts", "weeks count")
-            );
-            let room = (LABEL - 3).saturating_sub(weeks.len() + 1);
-            let label = format!("{} {weeks}", cut(&clean(name), room));
-            out.push_str(&row(2, &label, false, model.main, model.subagents, style));
+    let entries: Vec<Entry> = rules
+        .iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            let models = models(totals.get(&rule.id).unwrap_or(&empty));
+            let all = |main: bool| {
+                models
+                    .values()
+                    .map(|m| if main { m.main } else { m.subagents })
+                    .fold(Cell::empty("no check"), add)
+            };
+            Entry {
+                number: i + 1,
+                rule,
+                main: all(true),
+                subagents: all(false),
+                models,
+            }
+        })
+        .collect();
+    let sections = sections(&entries, Entry::counts);
+    let digits = digits(rules.len());
+    let indent = " ".repeat(digits + 6);
+    for (index, section) in sections.iter().enumerate() {
+        if section.is_empty() {
+            continue;
         }
-        if models.len() > 1 {
-            let mut short = false;
-            for (name, model) in &models {
-                let full = model.full();
-                if full < WEEKS {
-                    short = true;
+        out.push('\n');
+        out.push_str(&title(index, index == first_section(&sections), style));
+        for entry in section {
+            let start = format!("  {}  ", rule_number(entry.number, digits, style));
+            let label = Label::Rule {
+                text: &entry.rule.label,
+                common: entry.rule.text.is_none(),
+                followed: index == 1,
+            };
+            out.push_str(&row(
+                &start,
+                digits + 4,
+                label,
+                [entry.main, entry.subagents],
+                style,
+            ));
+            for (name, model) in &entry.models {
+                // The weeks that count, so that a reader sees why more are
+                // needed.
+                let weeks = format!(
+                    "({} of {})",
+                    crate::number(model.full()),
+                    crate::plural(model.weeks.len(), "week counts", "weeks count")
+                );
+                let room = (LABEL - digits - 7).saturating_sub(weeks.len() + 1);
+                let label = format!("{} {weeks}", fit(&clean(name), room));
+                out.push_str(&row(
+                    &indent,
+                    digits + 6,
+                    Label::Model(&label),
+                    [model.main, model.subagents],
+                    style,
+                ));
+            }
+            if entry.models.len() > 1 {
+                let mut short = false;
+                for (name, model) in &entry.models {
+                    let full = model.full();
+                    if full < WEEKS {
+                        short = true;
+                        out.push_str(&format!(
+                            "{indent}Needs {} on {} before a comparison.\n",
+                            crate::plural(WEEKS - full, "more week", "more weeks"),
+                            fit(&clean(name), 30)
+                        ));
+                    }
+                }
+                if !short {
                     out.push_str(&format!(
-                        "  Needs {} on {} before a comparison.\n",
-                        crate::plural(WEEKS - full, "more week", "more weeks"),
-                        clean(name)
+                        "{indent}Enough weeks to compare. The comparison comes in a later version.\n"
                     ));
                 }
             }
-            if !short {
-                out.push_str(
-                    "  Enough weeks to compare. The comparison comes in a later version.\n",
-                );
-            }
         }
     }
-    out.push_str("\n2 of 50 means 2 breaks in 50 checks.\n");
+    let first_break = sections[0].first().map(|entry| entry.first_break());
+    out.push_str(&format!("\n{}\n", style.dim(&counts_sentence(first_break))));
     if rules.iter().any(|rule| rule.text.is_none()) {
         out.push_str("A common check is not in your rule files. Claude was never told it.\n");
     }
@@ -149,6 +181,38 @@ pub fn render(rules: &[Rule], totals: &BTreeMap<String, RuleTotals>, style: Styl
         "A week counts for a comparison when it has at least {WEEK_CHECKS} checks.\n"
     ));
     out
+}
+
+/// The index of the first section that is not empty, which gets the titles
+/// of the columns.
+fn first_section<T>(sections: &[Vec<T>; 3]) -> usize {
+    sections.iter().position(|s| !s.is_empty()).unwrap_or(0)
+}
+
+/// A rule of rules.toml with its saved totals.
+struct Entry<'a> {
+    number: usize,
+    rule: &'a Rule,
+    main: Cell,
+    subagents: Cell,
+    models: BTreeMap<String, Model>,
+}
+
+impl Entry<'_> {
+    fn counts(&self) -> (usize, usize) {
+        (
+            self.main.breaks + self.subagents.breaks,
+            self.main.checks + self.subagents.checks,
+        )
+    }
+
+    fn first_break(&self) -> Cell {
+        if self.main.breaks > 0 {
+            self.main
+        } else {
+            self.subagents
+        }
+    }
 }
 
 struct Model {
