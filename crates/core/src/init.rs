@@ -31,6 +31,8 @@ pub struct Plan {
     /// No rule of the files can be checked, so the common checks are
     /// offered.
     pub nothing_checkable: bool,
+    /// The ids of the rules of `rules.toml` and of the proposals.
+    pub ids: HashSet<String>,
 }
 
 /// A check that many people want and that is not from a rule file.
@@ -88,6 +90,8 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event], home: Opti
     // this version can check it, as an older version could not.
     let judged: HashSet<String> = existing.judgment.iter().map(|t| suggest::key(t)).collect();
     let mut ids: HashSet<String> = existing.rules.iter().map(|rule| rule.id.clone()).collect();
+    // A text that is only information is never asked again.
+    known.extend(existing.information.iter().map(|t| suggest::key(t)));
     for declined in &existing.declined {
         match declined {
             Declined::Text(text) => known.insert(suggest::key(text)),
@@ -206,7 +210,13 @@ pub fn plan(files: &[String], existing: &RulesFile, events: &[Event], home: Opti
         proposals,
         judgment,
         nothing_checkable: !checkable,
+        ids,
     }
+}
+
+/// A new id made of the first words of a label, not in `ids`.
+pub fn new_id(label: &str, ids: &HashSet<String>) -> String {
+    unique_id(&slug(label), ids)
 }
 
 /// An id made of the first words of a label.

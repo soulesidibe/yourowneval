@@ -114,6 +114,7 @@ NOT CHECKED YET (1)
 
 Next
   Read a rule in full             yourowneval show 6
+  Check more rules                yourowneval prompt
 ```
 
 It lists the first 10 rules that are not checked. `yourowneval rules --all`
@@ -128,6 +129,17 @@ be wrong. It shows what each check looks for and how often it was broken in
 the last 30 days. You accept each one, or edit its label, or refuse it. It
 never changes your rule files. It saves your choices in `rules.toml`, and you
 can change that file by hand.
+
+Your own Claude can write checks for the rules that are not checked. Paste
+this in Claude Code:
+
+```text
+Run "yourowneval prompt" and do what it says.
+```
+
+Claude sorts the rules and writes its checks in `proposals.toml`. Then
+`yourowneval init` asks you about each check. This uses some of your Claude
+limit, only when you ask it. yourowneval itself still sends nothing.
 
 ## See each break
 

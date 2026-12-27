@@ -792,7 +792,10 @@ fn init_yes_saves_everything_and_a_second_run_asks_only_about_new_rules() {
              \x20 3  Never use global state.\n\n\
              Next\n\
              \x20 See your report                 yourowneval\n\
-             \x20 Read a rule in full             yourowneval show 3\n"
+             \x20 Read a rule in full             yourowneval show 3\n\n\
+             1 rule is not checked yet. Your Claude can try to write a check for it.\n\
+             Paste this in Claude Code. It uses some of your Claude limit, once:\n\n\
+             \x20 Run \"yourowneval prompt\" and do what it says.\n"
         ),
         "{}",
         stdout(&output)
@@ -814,7 +817,8 @@ fn init_yes_saves_everything_and_a_second_run_asks_only_about_new_rules() {
          \nNOT CHECKED YET (1)\n\
          \x20 3  Never use global state.\n\
          \nNext\n\
-         \x20 Read a rule in full             yourowneval show 3\n"
+         \x20 Read a rule in full             yourowneval show 3\n\
+         \x20 Check more rules                yourowneval prompt\n"
     );
 
     let saved = fs::read_to_string(home.path.join("eval/rules.toml")).unwrap();
@@ -1120,7 +1124,10 @@ fn an_agent_rule_saved_by_an_older_version_is_suggested_and_counted() {
     assert!(
         text.ends_with(
             "  1  rule is checked\n  0  new rules are not checked yet\n\n\
-             Next\n  See your report                 yourowneval\n"
+             Next\n  See your report                 yourowneval\n\n\
+             1 rule is not checked yet. Your Claude can try to write a check for it.\n\
+             Paste this in Claude Code. It uses some of your Claude limit, once:\n\n\
+             \x20 Run \"yourowneval prompt\" and do what it says.\n"
         ),
         "{text}"
     );
@@ -1136,7 +1143,8 @@ fn an_agent_rule_saved_by_an_older_version_is_suggested_and_counted() {
          \nNOT CHECKED YET (1)\n\
          \x20 2  Keep functions short.\n\
          \nNext\n\
-         \x20 Read a rule in full             yourowneval show 2\n"
+         \x20 Read a rule in full             yourowneval show 2\n\
+         \x20 Check more rules                yourowneval prompt\n"
     );
 
     // The edit of the subagent counts for the main agent. The report holds

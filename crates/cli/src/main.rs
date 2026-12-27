@@ -15,6 +15,7 @@ mod init;
 mod json;
 mod layout;
 mod list;
+mod prompt;
 mod report;
 mod show;
 mod totals;
@@ -92,6 +93,9 @@ enum Command {
         #[arg(long)]
         full: bool,
     },
+    /// Print a text for Claude Code, so that your Claude writes checks for
+    /// the rules that are not checked. yourowneval itself sends nothing.
+    Prompt,
     /// Show each break of one rule, newest first, with the text around it.
     Show {
         /// The number of the rule, as yourowneval rules shows it, or its id.
@@ -179,6 +183,7 @@ fn main() -> ExitCode {
                 style,
             )
         }),
+        Command::Prompt => prompt::run(),
         Command::Init { yes } => init::run(yes, cli.logs, style).map(|()| String::new()),
         Command::Rules { all, full } => list::run(
             match (all, full) {

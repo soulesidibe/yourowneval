@@ -170,6 +170,26 @@ fn each_wrong_value_gives_its_line_and_reason() {
             6,
             "A rule of type reply_text cannot have except_files.",
         ),
+        (
+            rule("type = \"reply_text\"\nforbidden = [\"x\"]\ncount = \"changes\""),
+            6,
+            "A rule of type reply_text cannot have count.",
+        ),
+        (
+            rule("type = \"code_text\"\nforbidden = [\"x\"]\nfiles = [\"*\"]\ncount = \"all\""),
+            7,
+            "The value of count can only be changes.",
+        ),
+        (
+            rule("type = \"forbidden_command\"\ncommands = [\"*\"]"),
+            5,
+            "A command for any program needs an option or a value, like * --force.",
+        ),
+        (
+            rule("type = \"forbidden_command\"\ncommands = [\"A=1 make\"]"),
+            5,
+            "This command must start with a program name.",
+        ),
     ];
     for (text, line, reason) in cases {
         assert_eq!(invalid(&text), (line, reason.to_string()), "{text}");
@@ -524,6 +544,46 @@ fn the_files_and_the_place_are_part_of_a_code_check() {
     assert!(!base.same_as(&rule("\"*.js\"", "")));
     assert!(!base.same_as(&rule("\"*.ts\"", "where = \"all\"")));
     assert!(!base.same_as(&rule("\"*.ts\"", "except_files = [\"*.test.ts\"]")));
+    // A new way to count gives a new version of the rule.
+    assert!(!base.same_as(&rule("\"*.ts\"", "count = \"changes\"")));
+}
+
+#[test]
+fn a_value_after_the_program_can_be_in_any_place() {
+    let signing = command("buildtool SIGNING=off");
+    assert!(signing.matches(&words("buildtool -scheme App SIGNING=off")));
+    assert!(signing.matches(&words("buildtool SIGNING=off build")));
+    assert!(!signing.matches(&words("buildtool SIGNING=on")));
+    let any = command("* SIGNING=off");
+    assert!(any.matches(&words("make SIGNING=off")));
+    assert!(!any.matches(&words("grep SIGNING=off notes.txt")));
+}
+
+#[test]
+fn a_written_rule_that_counts_the_changes_reads_back_the_same() {
+    let scope = CodeScope {
+        files: vec!["*.yml".to_string()],
+        except_files: Vec::new(),
+        everywhere: true,
+        changes: true,
+    };
+    let text = rule_toml(
+        "no-hand-edit-version-name",
+        "Never hand-edit VERSION_NAME",
+        Some("Never hand-edit `VERSION_NAME`."),
+        "code_text",
+        &[r"(?m)^\s*VERSION_NAME\s*[:=].*$".to_string()],
+        Some(&scope),
+    );
+    assert!(
+        text.ends_with("where = \"all\"\ncount = \"changes\"\n"),
+        "{text}"
+    );
+    let file = parse(&text).unwrap();
+    let Check::CodeText(code) = &file.rules[0].check else {
+        panic!("wrong check: {text}");
+    };
+    assert!(code.changes && code.everywhere);
 }
 
 #[test]
@@ -532,6 +592,7 @@ fn a_written_code_rule_reads_back_the_same() {
         files: vec!["*.ts".to_string()],
         except_files: vec!["*.test.ts".to_string(), "tests/**".to_string()],
         everywhere: true,
+        changes: false,
     };
     let text = rule_toml(
         "no-any",
@@ -667,6 +728,7 @@ fn a_written_agent_rule_reads_back_the_same() {
         files: vec!["*.go".to_string(), "go.mod".to_string()],
         except_files: vec!["*_gen.go".to_string()],
         everywhere: false,
+        changes: false,
     };
     let text = rule_toml(
         "go-files-by-go-expert",
@@ -832,4 +894,69 @@ fn a_save_tells_what_to_do_when_it_cannot_be_done() {
         other.to_string(),
         "Cannot save rules.toml: permission denied."
     );
+}
+
+#[test]
+fn the_texts_for_a_person_and_the_information_are_kept_apart() {
+    let file = parse(
+        "[[rule]]\nid = \"a\"\nlabel = \"A\"\ntext = \"Never use npx.\"\ntype = \"forbidden_command\"\ncommands = [\"npx\"]\n\n\
+         [[judgment]]\ntext = \"Never use npx.\"\n\n\
+         [[judgment]]\ntext = \"Keep functions short.\"\n\n\
+         [[judgment]]\ntext = \"Write clear names.\"\nperson = true\n\n\
+         [[judgment]]\ntext = \"The store keeps its data.\"\n\n\
+         [[information]]\ntext = \"The store keeps its data.\"\n",
+    )
+    .unwrap();
+    assert_eq!(file.person, ["Write clear names."]);
+    assert_eq!(file.information, ["The store keeps its data."]);
+    assert_eq!(file.unchecked(), ["Keep functions short."]);
+    assert_eq!(file.for_person(), ["Write clear names."]);
+    assert_eq!(
+        file.not_checked(),
+        ["Keep functions short.", "Write clear names."]
+    );
+    assert_eq!(
+        invalid("[[information]]\ntext = \" \"\n"),
+        (2, "The text is empty.".to_string())
+    );
+    assert_eq!(
+        information_toml("a \"b\""),
+        "[[information]]\ntext = \"a \\\"b\\\"\"\n"
+    );
+}
+
+#[test]
+fn save_marks_the_texts_for_a_person_in_place() {
+    let folder = std::env::temp_dir()
+        .join(format!("yourowneval-person-{}", std::process::id()))
+        .join("eval");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let text = "# My note.\n[[judgment]]\ntext = \"Keep functions short.\"\n\n\
+                [[judgment]]\ntext = \"Write clear names.\" # kept\n";
+    fs::write(folder.join("rules.toml"), text).unwrap();
+    save(
+        &folder,
+        &[information_toml("The store keeps its data.")],
+        &["Write clear names.".to_string()],
+    )
+    .unwrap();
+    let saved = fs::read_to_string(folder.join("rules.toml")).unwrap();
+    assert!(
+        saved.starts_with(
+            "# My note.\n[[judgment]]\ntext = \"Keep functions short.\"\n\n\
+             [[judgment]]\ntext = \"Write clear names.\"\nperson = true # kept\n"
+        ),
+        "{saved}"
+    );
+    let file = parse(&saved).unwrap();
+    assert_eq!(file.person, ["Write clear names."]);
+    assert_eq!(file.information, ["The store keeps its data."]);
+    // A text marked again is left as it is.
+    save(&folder, &[], &["Write clear names.".to_string()]).unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.join("rules.toml")).unwrap(),
+        saved
+    );
+    let _ = fs::remove_dir_all(folder.parent().unwrap());
 }

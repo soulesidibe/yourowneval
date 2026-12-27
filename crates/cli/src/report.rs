@@ -103,7 +103,7 @@ pub fn run(
             let input = json::Input {
                 days,
                 sessions,
-                judgment: file.unchecked().len(),
+                judgment: file.not_checked().len(),
                 stats: &logs.stats,
                 now,
             };
@@ -140,7 +140,7 @@ pub fn run(
             let lines = lines(&results, &file.rules);
             return Ok(markdown(
                 &lines,
-                file.unchecked().len(),
+                file.not_checked().len(),
                 days,
                 sessions,
                 with_text,
@@ -164,7 +164,7 @@ pub fn run(
     }
     let results = check_merged(&file.rules, &logs.events, paths::home_folder().as_deref());
     let lines = lines(&results, &file.rules);
-    out.push_str(&render(&lines, file.unchecked().len(), days, style));
+    out.push_str(&render(&lines, file.not_checked().len(), days, style));
     Ok(out)
 }
 

@@ -241,6 +241,7 @@ pub(super) fn suggestion(raw: &str) -> Option<Suggestion> {
             files: globs,
             except_files: Vec::new(),
             everywhere: false,
+            changes: false,
         }),
     })
 }

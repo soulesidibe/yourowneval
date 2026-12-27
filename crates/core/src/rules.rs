@@ -149,6 +149,9 @@ pub struct CodeRule {
     pub except_files: Vec<FileGlob>,
     /// The whole text counts, with its comments and strings.
     pub everywhere: bool,
+    /// Only a match that is not in the replaced text, letter for letter,
+    /// counts: `count = "changes"`.
+    pub changes: bool,
 }
 
 impl CodeRule {
@@ -166,6 +169,8 @@ pub struct CodeScope {
     pub files: Vec<String>,
     pub except_files: Vec<String>,
     pub everywhere: bool,
+    /// `count = "changes"`.
+    pub changes: bool,
 }
 
 impl Check {
@@ -216,6 +221,7 @@ impl Check {
                         .map(|g| format!("except_files: {}", g.as_str())),
                 )
                 .chain(code.everywhere.then(|| "where: all".to_string()))
+                .chain(code.changes.then(|| "count: changes".to_string()))
                 .collect(),
             Check::AgentFiles(rule) => rule
                 .files
@@ -263,7 +269,7 @@ impl CommandPattern {
         let Some(program) = words.first() else {
             return Err("A command is empty.".to_string());
         };
-        if program.starts_with('-') {
+        if program.starts_with('-') || is_assignment(program) {
             return Err("This command must start with a program name.".to_string());
         }
         if WRAPPERS.contains(&program.as_str()) {
@@ -273,9 +279,14 @@ impl CommandPattern {
         }
         let split = words
             .iter()
-            .position(|w| w.starts_with('-'))
+            .position(|w| w.starts_with('-') || is_assignment(w))
             .unwrap_or(words.len());
         let (first, rest) = words.split_at(split);
+        if program == ANY && rest.is_empty() {
+            return Err(
+                "A command for any program needs an option or a value, like * --force.".to_string(),
+            );
+        }
         Ok(CommandPattern {
             text: words.join(" "),
             first: first.to_vec(),
@@ -295,13 +306,28 @@ impl CommandPattern {
     /// git itself before the subcommand are stepped over. A rule with no
     /// subcommand, like `git -C`, compares its options with every word.
     pub fn matches(&self, words: &[String]) -> bool {
+        self.matches_in(words, None)
+    }
+
+    /// Whether a simple command is this command. A value `NAME=value` of
+    /// the rule can also be given before the program, like
+    /// `NAME=value make`.
+    pub fn matches_command(&self, command: &shell::Command) -> bool {
+        self.matches_in(&command.words, Some(command))
+    }
+
+    fn matches_in(&self, words: &[String], command: Option<&shell::Command>) -> bool {
         let (Some(word), Some(wanted)) = (words.first(), self.first.first()) else {
             return false;
         };
-        let same_program = if wanted.contains('/') {
+        let program = word.rsplit('/').next().unwrap_or(word);
+        let any = wanted == ANY;
+        let same_program = if any {
+            !READERS.contains(&program)
+        } else if wanted.contains('/') {
             word == wanted
         } else {
-            word.rsplit('/').next() == Some(wanted.as_str())
+            program == wanted
         };
         if !same_program {
             return false;
@@ -314,12 +340,41 @@ impl CommandPattern {
             return false;
         };
         let names = &self.first[1..];
-        after.starts_with(names)
-            && self
-                .rest
-                .iter()
-                .all(|wanted| after[names.len()..].contains(wanted))
+        if !after.starts_with(names) {
+            return false;
+        }
+        let from = start + names.len();
+        // For any program, a word in quotes is a text, like the message of a
+        // commit, and a word with an expansion has a value that is not known.
+        let counts = |i: usize| {
+            !any || command
+                .is_none_or(|c| c.quoted.get(i) != Some(&true) && c.expanded.get(i) != Some(&true))
+        };
+        let assigns = command.map_or(&[][..], |c| c.assigns.as_slice());
+        self.rest.iter().all(|wanted| {
+            (from..words.len()).any(|i| words[i] == *wanted && counts(i))
+                || (is_assignment(wanted) && assigns.contains(wanted))
+        })
     }
+}
+
+/// The program of a command that any program can run, like `* --force`.
+pub const ANY: &str = "*";
+
+/// Programs that only read or print text. A command of one of them never
+/// breaks a rule for any program, as `grep -- --force` only looks for the
+/// text.
+const READERS: [&str; 17] = [
+    "grep", "egrep", "fgrep", "rg", "ag", "ack", "echo", "printf", "cat", "less", "more", "head",
+    "tail", "wc", "sort", "uniq", "jq",
+];
+
+/// A word like `NAME=value`, that gives a value to a variable.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 /// A glob for the path of a file. With a leading `/` it matches the whole
@@ -396,23 +451,68 @@ pub struct RulesFile {
     /// can also be the text of a rule, when an older version could not
     /// check it.
     pub judgment: Vec<String>,
+    /// The judgment texts with `person = true`: Claude read them and found
+    /// that a person must judge them.
+    pub person: Vec<String>,
+    /// The texts that are only information, not rules.
+    pub information: Vec<String>,
     pub declined: Vec<Declined>,
 }
 
 impl RulesFile {
-    /// The rules that are not checked: the judgment texts that are not
-    /// also the text of a rule.
+    /// The rules that are not checked yet: the judgment texts that are not
+    /// also the text of a rule, nor information, nor for a person.
     pub fn unchecked(&self) -> Vec<&str> {
-        let rules: Vec<String> = self
+        self.judgments(false)
+    }
+
+    /// The rules that Claude can still try to check: the ones not checked
+    /// yet, without the texts of a refused check, that Claude leaves out.
+    pub fn for_claude(&self) -> Vec<&str> {
+        let refused: Vec<String> = self
+            .declined
+            .iter()
+            .filter_map(|declined| match declined {
+                Declined::Text(text) => Some(crate::suggest::key(text)),
+                Declined::Id(_) => None,
+            })
+            .collect();
+        self.unchecked()
+            .into_iter()
+            .filter(|text| !refused.contains(&crate::suggest::key(text)))
+            .collect()
+    }
+
+    /// The rules that are not checked because a person must judge them.
+    pub fn for_person(&self) -> Vec<&str> {
+        self.judgments(true)
+    }
+
+    /// The rules that are not checked, in the order of their numbers: the
+    /// ones not checked yet, then the ones for a person.
+    pub fn not_checked(&self) -> Vec<&str> {
+        let mut all = self.unchecked();
+        all.extend(self.for_person());
+        all
+    }
+
+    fn judgments(&self, person: bool) -> Vec<&str> {
+        let key = crate::suggest::key;
+        let left_out: Vec<String> = self
             .rules
             .iter()
             .filter_map(|rule| rule.text.as_deref())
-            .map(crate::suggest::key)
+            .chain(self.information.iter().map(String::as_str))
+            .map(key)
             .collect();
+        let marked: Vec<String> = self.person.iter().map(|t| key(t)).collect();
         self.judgment
             .iter()
             .map(String::as_str)
-            .filter(|text| !rules.contains(&crate::suggest::key(text)))
+            .filter(|text| {
+                let key = key(text);
+                !left_out.contains(&key) && marked.contains(&key) == person
+            })
             .collect()
     }
 }
@@ -453,12 +553,21 @@ struct RawFile {
     #[serde(default)]
     judgment: Vec<RawJudgment>,
     #[serde(default)]
+    information: Vec<RawInformation>,
+    #[serde(default)]
     declined: Vec<Spanned<RawDeclined>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawJudgment {
+    text: Spanned<String>,
+    person: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInformation {
     text: Spanned<String>,
 }
 
@@ -488,6 +597,33 @@ struct RawRule {
     folders: Option<Strings>,
     #[serde(rename = "where")]
     place: Option<Spanned<String>>,
+    count: Option<Spanned<String>>,
+}
+
+/// The seven types of rules.
+pub const TYPES: [&str; 7] = [
+    "forbidden_command",
+    "protected_files",
+    "commit_message",
+    "reply_text",
+    "code_text",
+    "agent_files",
+    "root_folder",
+];
+
+/// The fields that a rule of this type needs, and the ones that it can
+/// have, after `id`, `label`, `text` and `type`. `None` for a type that
+/// is not known.
+pub fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match kind {
+        "forbidden_command" => (&["commands"], &[]),
+        "protected_files" => (&["files"], &[]),
+        "commit_message" | "reply_text" => (&["forbidden"], &[]),
+        "code_text" => (&["forbidden", "files"], &["except_files", "where", "count"]),
+        "agent_files" => (&["files", "agents"], &["except_files"]),
+        "root_folder" => (&[], &["folders"]),
+        _ => return None,
+    })
 }
 
 /// Reads the text of a `rules.toml` file.
@@ -545,29 +681,17 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
         }
 
         let kind = raw.kind.get_ref().as_str();
-        let wanted: &[&str] = match kind {
-            "forbidden_command" => &["commands"],
-            "protected_files" => &["files"],
-            "commit_message" | "reply_text" => &["forbidden"],
-            "code_text" => &["forbidden", "files"],
-            "agent_files" => &["files", "agents"],
-            "root_folder" => &[],
-            _ => {
-                return Err(invalid(
-                    raw.kind.span(),
-                    format!(
-                        "The type {kind} is not known. Use forbidden_command, protected_files, commit_message, reply_text, code_text, agent_files or root_folder."
-                    ),
-                ));
-            }
-        };
-        let optional: &[&str] = match kind {
-            "code_text" | "agent_files" => &["except_files"],
-            "root_folder" => &["folders"],
-            _ => &[],
+        let Some((wanted, optional)) = fields(kind) else {
+            return Err(invalid(
+                raw.kind.span(),
+                format!(
+                    "The type {kind} is not known. Use {}.",
+                    TYPES[..TYPES.len() - 1].join(", ") + " or " + TYPES[TYPES.len() - 1]
+                ),
+            ));
         };
         if let Some(place) = &raw.place {
-            if kind != "code_text" {
+            if !optional.contains(&"where") {
                 return Err(invalid(
                     place.span(),
                     format!("A rule of type {kind} cannot have where."),
@@ -577,6 +701,20 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
                 return Err(invalid(
                     place.span(),
                     "The value of where can be code or all.".to_string(),
+                ));
+            }
+        }
+        if let Some(count) = &raw.count {
+            if !optional.contains(&"count") {
+                return Err(invalid(
+                    count.span(),
+                    format!("A rule of type {kind} cannot have count."),
+                ));
+            }
+            if count.get_ref() != "changes" {
+                return Err(invalid(
+                    count.span(),
+                    "The value of count can only be changes.".to_string(),
                 ));
             }
         }
@@ -640,6 +778,7 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
                 files: each(text, list("files"), FileGlob::new)?,
                 except_files: each(text, list("except_files"), FileGlob::new)?,
                 everywhere: raw.place.as_ref().is_some_and(|p| p.get_ref() == "all"),
+                changes: raw.count.is_some(),
             }),
         };
         rules.push(Rule {
@@ -652,11 +791,22 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
     }
 
     let mut judgment = Vec::new();
+    let mut person = Vec::new();
     for raw in raw.judgment {
         if raw.text.get_ref().trim().is_empty() {
             return Err(invalid(raw.text.span(), "The text is empty.".to_string()));
         }
+        if raw.person == Some(true) {
+            person.push(raw.text.get_ref().clone());
+        }
         judgment.push(raw.text.into_inner());
+    }
+    let mut information = Vec::new();
+    for raw in raw.information {
+        if raw.text.get_ref().trim().is_empty() {
+            return Err(invalid(raw.text.span(), "The text is empty.".to_string()));
+        }
+        information.push(raw.text.into_inner());
     }
     let mut declined = Vec::new();
     for raw in raw.declined {
@@ -681,6 +831,8 @@ pub fn parse(text: &str) -> Result<RulesFile, Error> {
     Ok(RulesFile {
         rules,
         judgment,
+        person,
+        information,
         declined,
     })
 }
@@ -736,6 +888,9 @@ pub fn rule_toml(
         if scope.everywhere {
             out.push_str("where = \"all\"\n");
         }
+        if scope.changes {
+            out.push_str("count = \"changes\"\n");
+        }
     }
     if kind == "agent_files" {
         out.push_str(&patterns);
@@ -748,6 +903,16 @@ pub fn judgment_toml(text: &str) -> String {
     format!("[[judgment]]\ntext = {}\n", toml_string(text))
 }
 
+/// The `rules.toml` text of a text that is only information.
+pub fn information_toml(text: &str) -> String {
+    format!(
+        "[[information]]
+text = {}
+",
+        toml_string(text)
+    )
+}
+
 /// The `rules.toml` text of a refused suggestion.
 pub fn declined_toml(declined: &Declined) -> String {
     match declined {
@@ -757,7 +922,7 @@ pub fn declined_toml(declined: &Declined) -> String {
 }
 
 /// A TOML basic string.
-fn toml_string(text: &str) -> String {
+pub(crate) fn toml_string(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -824,7 +989,13 @@ impl From<io::Error> for SaveError {
 /// read and written under the lock, so a report that saves at the same time
 /// loses nothing.
 pub fn append(folder: &Path, entries: &[String]) -> Result<(), SaveError> {
-    if entries.is_empty() {
+    save(folder, entries, &[])
+}
+
+/// Same as [`append`], and also sets `person = true` in the judgment
+/// entries of the texts in `person`, in place.
+pub fn save(folder: &Path, entries: &[String], person: &[String]) -> Result<(), SaveError> {
+    if entries.is_empty() && person.is_empty() {
         return Ok(());
     }
     crate::files::create_folder(folder)?;
@@ -835,6 +1006,9 @@ pub fn append(folder: &Path, entries: &[String]) -> Result<(), SaveError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.into()),
     };
+    if !person.is_empty() {
+        text = mark_person(&text, person).ok_or(SaveError::Changed)?;
+    }
     for entry in entries {
         if !text.is_empty() && !text.ends_with("\n\n") {
             text.push_str(if text.ends_with('\n') { "\n" } else { "\n\n" });
@@ -846,6 +1020,35 @@ pub fn append(folder: &Path, entries: &[String]) -> Result<(), SaveError> {
     // init read, so an error means that the file changed since.
     parse(&text).map_err(|_| SaveError::Changed)?;
     Ok(crate::files::write(&path, text.as_bytes())?)
+}
+
+/// Adds `person = true` after the text of each judgment entry of
+/// `texts` that does not have it. The rest of the text is kept as it is.
+fn mark_person(text: &str, texts: &[String]) -> Option<String> {
+    let raw: RawFile = toml::from_str(text).ok()?;
+    let keys: Vec<String> = texts.iter().map(|t| crate::suggest::key(t)).collect();
+    let mut places: Vec<usize> = raw
+        .judgment
+        .iter()
+        .filter(|j| j.person.is_none() && keys.contains(&crate::suggest::key(j.text.get_ref())))
+        .map(|j| j.text.span().end)
+        .collect();
+    places.sort_unstable_by(|a, b| b.cmp(a));
+    let mut text = text.to_string();
+    for end in places {
+        let mut edited = text.clone();
+        edited.insert_str(
+            end,
+            "
+person = true",
+        );
+        if toml::from_str::<RawFile>(&edited).is_err() {
+            edited = text.clone();
+            edited.insert_str(end, ", person = true");
+        }
+        text = edited;
+    }
+    Some(text)
 }
 
 /// Sets the version of each rule given by its id, in `rules.toml` in
@@ -913,7 +1116,7 @@ fn valid_version(version: &str) -> bool {
 
 /// The message of the TOML reader with each quoted value left out. A value
 /// can be a rule text or a path, and an error message is often shared.
-fn without_strings(message: &str) -> String {
+pub(crate) fn without_strings(message: &str) -> String {
     match Regex::new(r#"(string )?"(?:[^"\\]|\\.)*""#) {
         Ok(quoted) => quoted.replace_all(message, "a string").into_owned(),
         Err(_) => "The file is not valid TOML.".to_string(),

@@ -9,6 +9,8 @@ fn cmd(words: &[&str]) -> Command {
         home: vec![false; words.len()],
         subshells: Vec::new(),
         in_value: false,
+        assigns: Vec::new(),
+        quoted: vec![false; words.len()],
     }
 }
 
@@ -392,11 +394,14 @@ fn table_gives_the_expected_commands() {
     for (text, commands, partial) in table {
         let expected = Commands { commands, partial };
         let mut found = split(text);
-        // The subshells and the home folder have their own tests.
+        // The subshells, the home folder, the assignments and the quotes
+        // have their own tests.
         for command in &mut found.commands {
             command.subshells.clear();
             command.in_value = false;
             command.home = vec![false; command.words.len()];
+            command.assigns.clear();
+            command.quoted = vec![false; command.words.len()];
         }
         if found != expected {
             failures.push(format!(
@@ -559,4 +564,21 @@ fn a_word_can_start_with_the_home_folder() {
     let found = split("cd ~ && ls ~/a");
     assert_eq!(found.commands[0].home, [false, true]);
     assert_eq!(found.commands[1].words, ["ls", "~/a"]);
+}
+
+#[test]
+fn the_values_before_the_program_are_kept() {
+    let found = split("SIGNING=off env DEBUG=1 buildtool X=2");
+    assert_eq!(found.commands[0].words, ["buildtool", "X=2"]);
+    assert_eq!(found.commands[0].assigns, ["SIGNING=off", "DEBUG=1"]);
+    assert!(split("buildtool").commands[0].assigns.is_empty());
+}
+
+#[test]
+fn a_word_that_starts_with_a_quote_is_marked() {
+    let found = split(r#"git commit -m "--skip-cache" --flag='a b' 'x'y SIGNING="off""#);
+    assert_eq!(
+        found.commands[0].quoted,
+        [false, false, false, true, false, true, false]
+    );
 }

@@ -443,6 +443,9 @@ forms! {
     PUSH_OR_COMMIT = r"{NEG}\s+(?:git\s+)?(push|pushing|commit|committing)(?:\s+(?:anything|changes|code|your\s+changes|your\s+work))?(?:\s+to\s+(?:the\s+)?(?:remote(?:\s+repo(?:sitory)?)?|origin|github))?{FILL_COMMAND}";
     WITH_FLAG = r"{NEG}\s+(?:git\s+)?(commit|push|merge|rebase|pull|checkout|reset|clean|stash)(?:ing|ting)?\s+(?:with|using)\s+(?:the\s+)?(\S+)(?:\s+(?:flag|option))?{FILL_COMMAND}";
     USE_FLAG = r"{NEG}\s+(?:use|using|pass|passing|add|adding)\s+(?:the\s+)?(\S+)(?:\s+(?:flag|option))?{FILL_COMMAND}";
+    PASS_TO = r"{NEG}\s+(?:use|using|pass|passing|add|adding)\s+(?:the\s+)?(\S+)(?:\s+(?:flag|option))?\s+(?:to|with)\s+(.+?){FILL_COMMAND}";
+    VALUE = r"{NEG}\s+{EDIT}\s+(?:the\s+)?(.+?)(?:\s+(?:values?|fields?|keys?|settings?|constants?|variables?))?{FILL_FILE}(?:\s+(?:in|inside)\s+(?:the\s+)?(.+?))?{FILL_FILE}";
+    VALUE_FIRST = r"(?:the\s+)?(.+?)\s+(?:(?:comes?\s+from|(?:is|are)\s+(?:set|generated|derived|computed|managed|written|bumped|updated|changed)\s+(?:by|from|in|with))\s+[^,.;]+?|(?:is|are)\s+[a-z]+-(?:derived|generated|managed|computed|set)){SEP}{NEG}\s+{EDIT}{OBJECT}{FILL_FILE}(?:\s+(?:in|inside)\s+(?:the\s+)?(.+?))?{FILL_FILE}";
     USE_NEVER = r"(?:always\s+)?use\s+(.+?)\s*\(\s*(?:never|not|no)\s+(?:use\s+)?(.+?)\s*\)";
     INSTEAD = r"(?:we\s+)?(?:always\s+)?(?:use|run)\s+([^.;]+?)(?:\s+instead\s+of|\s+rather\s+than|,?\s+(?:and\s+|but\s+)?(?:not|never))\s+(?:use\s+|run\s+)?(.+?){FILL_COMMAND}";
     INSTEAD_FIRST = r"instead\s+of\s+(.+?),\s*(?:always\s+)?use\s+.+";
@@ -757,7 +760,10 @@ pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
             return Verdict::Check(suggestion);
         }
     }
-    let text = Text::new(raw);
+    // "No loadScripts" names code, as a name with a capital letter inside,
+    // after small letters, is code.
+    let marked = NO_CAMEL.replace(raw, "$1`$2`");
+    let text = Text::new(&marked);
     // A language at the start, like "In TypeScript,", and "outside tests"
     // are not conditions for a rule about code, so they are read apart. The
     // sentence can then give only a rule about code.
@@ -800,7 +806,13 @@ pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
     let conditional: Vec<bool> = sentences
         .iter()
         .enumerate()
-        .map(|(i, s)| CONDITION.is_match(before_reason(s)) || (i == 0 && PERMISSION.is_match(s)))
+        .map(|(i, s)| {
+            let rule = before_reason(s);
+            if i > 0 && tells_result(s) {
+                return false;
+            }
+            CONDITION.is_match(rule) || (i == 0 && PERMISSION.is_match(s))
+        })
         .collect();
     // A sentence after the rule that limits it, or a sentence with a
     // condition that can be about the rule, makes the whole item a matter of
@@ -864,6 +876,29 @@ pub fn classify_in(raw: &str, file_langs: Langs) -> Verdict {
         _ => Verdict::Checks(found),
     }
 }
+
+/// Tells if a sentence after the rule only tells what breaking it does, as
+/// in "It strips the app group, so every test dies before it starts". A word
+/// like "before" after the result is then a part of the result, not a
+/// condition of the rule.
+fn tells_result(s: &str) -> bool {
+    static RESULT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:so|then|breaks?|broke|fails?|failed|crash(?:es)?|crashed|dies|died|hangs?|corrupts?|wipes?|floods?|clash(?:es)?|leaks?|loses?|lost|times\s+out)\b")
+            .expect("valid pattern")
+    });
+    let rule = before_reason(s);
+    let Some(condition) = CONDITION.find(rule) else {
+        return false;
+    };
+    !starts_instruction(s)
+        && !PERMISSION.is_match(s)
+        && !EXCEPTION.is_match(s)
+        && RESULT.is_match(&rule[..condition.start()])
+}
+
+static NO_CAMEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\s*(?:[Nn]o|NO)\s+)([a-z]{2,}(?:[A-Z][a-z0-9]+)+)\b").expect("valid pattern")
+});
 
 /// A checkbox of a task list, as in "[x] Add the settings page".
 static CHECKBOX: LazyLock<Regex> =
@@ -1507,7 +1542,12 @@ fn suggest_rule(scope: &str, text: &Text) -> Vec<Suggestion> {
     // These forms hold signs that end a rule elsewhere, so they are read
     // before the rest is cut. "Use x (never y)" is read before the notes in
     // brackets are cut.
-    let found = if let Some(caps) = USE_NEVER.captures(scope) {
+    let value = VALUE_FIRST
+        .captures(scope)
+        .and_then(|caps| values(&caps[1], caps.get(2).map(|m| m.as_str()), text));
+    let found = if let Some(found) = value {
+        Some((scope, Some(found)))
+    } else if let Some(caps) = USE_NEVER.captures(scope) {
         Some((scope, not_this(&caps[2], scope, text)))
     } else if let Some(found) = not_program(scope, text) {
         Some((scope, Some(found)))
@@ -1560,8 +1600,18 @@ fn not_program(scope: &str, text: &Text) -> Option<Found> {
     if ABOUT_CODE.is_match(scope) {
         return import_only(program.as_str(), scope, text);
     }
-    commands_found(program.as_str(), true, text)
+    // "Uses `useStore`, not `createStore`" is a choice of code.
+    commands_found(program.as_str(), true, text).or_else(|| {
+        USES_CODE
+            .is_match(scope)
+            .then(|| code::found(program.as_str(), text))?
+    })
 }
+
+/// A choice of the project, written with "uses", as in "The app uses x".
+static USES_CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:(?:the|this|our)\s+\w+(?:\s+\w+)?\s+)?uses\s").expect("valid pattern")
+});
 
 /// Words that tell that a choice is about code, as in "import from `x`,
 /// not `jest`" or "the `vitest` module, not `jest`": what comes after "not"
@@ -1717,7 +1767,11 @@ fn suggestion(rule: &str, found: Found, text: &Text) -> Suggestion {
     if let Some(first) = label.chars().next() {
         label.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
     }
-    if label.chars().count() > MAX_LABEL {
+    // A label made from the text of these checks would name the program
+    // as `*`, or would not tell that only a changed value counts.
+    let any_program = kind == FORBIDDEN_COMMAND && patterns.iter().all(|p| is_any_program(p));
+    let changes = scope.as_ref().is_some_and(|scope| scope.changes);
+    if label.chars().count() > MAX_LABEL || any_program || changes {
         label = short_label(kind, &patterns, &looks_for);
     }
     Suggestion {
@@ -1731,6 +1785,30 @@ fn suggestion(rule: &str, found: Found, text: &Text) -> Suggestion {
 
 /// A longer label is cut on a report and on the picture of the report.
 const MAX_LABEL: usize = 40;
+
+/// The label and what the check looks for, for commands that all run any
+/// program, like `* --skip-cache`.
+pub fn any_program_words(commands: &[String]) -> Option<(String, String)> {
+    if commands.is_empty() || !commands.iter().all(|c| is_any_program(c)) {
+        return None;
+    }
+    let options: Vec<String> = commands.iter().map(|c| c[2..].to_string()).collect();
+    let looks_for = format!(
+        "Bash commands that pass {} to any program",
+        or_list(&options)
+    );
+    Some((
+        short_label(FORBIDDEN_COMMAND, commands, &looks_for),
+        looks_for,
+    ))
+}
+
+/// A command of a check for any program, like `* --skip-cache`.
+fn is_any_program(pattern: &str) -> bool {
+    pattern
+        .strip_prefix(crate::rules::ANY)
+        .is_some_and(|rest| rest.starts_with(' '))
+}
 
 /// A label made from what the check looks for, for a rule sentence that is
 /// too long to be a label.
@@ -1748,6 +1826,10 @@ fn short_label(kind: &str, patterns: &[String], looks_for: &str) -> String {
         return looks_for.to_string();
     }
     match kind {
+        FORBIDDEN_COMMAND if patterns.iter().all(|p| is_any_program(p)) => {
+            let options = patterns.iter().map(|p| p[2..].to_string()).collect();
+            return list("Never pass", options);
+        }
         FORBIDDEN_COMMAND => return list("Never run", patterns.to_vec()),
         PROTECTED_FILES => {
             let paths = patterns
@@ -1755,6 +1837,20 @@ fn short_label(kind: &str, patterns: &[String], looks_for: &str) -> String {
                 .map(|p| p.strip_suffix("**").unwrap_or(p).to_string())
                 .collect();
             return list("Never edit", paths);
+        }
+        CODE_TEXT if looks_for.contains(" that change ") => {
+            let names = looks_for.rsplit(" that change ").next().unwrap_or_default();
+            let names = names.split(", ").flat_map(|n| n.split(" or "));
+            // The same label for the same values, whatever the length of
+            // the text.
+            let names: Vec<&str> = names.collect();
+            return match names.as_slice() {
+                [one] => format!("Never hand-edit {one}"),
+                [first, rest @ ..] => {
+                    format!("Never hand-edit {first} and {} more", rest.len())
+                }
+                [] => looks_for.to_string(),
+            };
         }
         CODE_TEXT if !looks_for.contains(" that add ") => {}
         CODE_TEXT => {
@@ -1883,7 +1979,30 @@ fn find(rule: &str, text: &Text) -> Option<Found> {
     }
     if let Some(caps) = USE_FLAG.captures(rule) {
         if let Some(flag) = flag(&caps[1], text) {
-            return (flag == "--no-verify").then(|| commands(&ALL_HOOKS));
+            if flag == "--no-verify" {
+                return Some(commands(&ALL_HOOKS));
+            }
+            // An option with one letter, like `-n`, means something
+            // different for each program.
+            return (flag.trim_start_matches('-').chars().count() > 1).then(|| any_program(&flag));
+        }
+        if let Some(value) = assignment(&caps[1], text) {
+            return Some(any_program(value));
+        }
+    }
+    if let Some(caps) = PASS_TO.captures(rule) {
+        let option = flag(&caps[1], text).or_else(|| assignment(&caps[1], text).map(String::from));
+        let programs = commands_found(&caps[2], false, text);
+        if let (Some(option), Some((_, programs, _, _))) = (&option, programs) {
+            let list = programs.iter().map(|p| format!("{p} {option}")).collect();
+            return Some(command_list(list));
+        }
+        // "to buildtool", a single word that is not a known program, can be
+        // a program of the project or not, so any program counts.
+        if let Some(option) = option.filter(|_| is_unknown_program(&caps[2])) {
+            let one_letter =
+                option.starts_with('-') && option.trim_start_matches('-').chars().count() == 1;
+            return (!one_letter).then(|| any_program(&option));
         }
     }
     if let Some(caps) = INSTEAD.captures(rule) {
@@ -1908,6 +2027,11 @@ fn find(rule: &str, text: &Text) -> Option<Found> {
     }
     if let Some(caps) = CODE.captures(rule) {
         if let Some(found) = code::found(&caps[1], text) {
+            return Some(found);
+        }
+    }
+    if let Some(caps) = VALUE.captures(rule) {
+        if let Some(found) = values(&caps[1], caps.get(2).map(|m| m.as_str()), text) {
             return Some(found);
         }
     }
@@ -2000,6 +2124,114 @@ fn commands(list: &[&str]) -> Found {
     command_list(list.iter().map(|c| c.to_string()).collect())
 }
 
+/// An option or a value that no program may get, like `* --skip-cache`.
+fn any_program(option: &str) -> Found {
+    (
+        FORBIDDEN_COMMAND,
+        vec![format!("{} {option}", crate::rules::ANY)],
+        format!("Bash commands that pass {option} to any program"),
+        None,
+    )
+}
+
+/// A single plain word that can name a program, as in "to buildtool", and
+/// that is not a known program.
+fn is_unknown_program(word: &str) -> bool {
+    const NOT_PROGRAMS: &[&str] = &[
+        "it",
+        "them",
+        "this",
+        "that",
+        "these",
+        "those",
+        "me",
+        "us",
+        "you",
+        "anyone",
+        "anything",
+        "everyone",
+        "everything",
+        "others",
+        "scripts",
+        "tools",
+        "programs",
+        "commands",
+    ];
+    let word = word.trim();
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+        && word.starts_with(|c: char| c.is_ascii_lowercase())
+        && !NOT_PROGRAMS.contains(&word)
+        && !PROGRAMS.contains(&word)
+}
+
+/// A value like `SIGNING=off`, in a code span or not.
+fn assignment<'a>(word: &'a str, text: &'a Text) -> Option<&'a str> {
+    static VALUE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=[^\s=]*$").expect("valid pattern"));
+    let word = text.code(word).unwrap_or(word);
+    VALUE.is_match(word).then_some(word)
+}
+
+/// The configuration files of a value that must not be edited by hand,
+/// when the rule names no file.
+const CONFIG_FILES: &[&str] = &[
+    "*.yml",
+    "*.yaml",
+    "*.toml",
+    "*.properties",
+    "*.xcconfig",
+    "*.env",
+    "*.ini",
+    "*.cfg",
+    "*.conf",
+];
+
+/// "Never hand-edit `VERSION_NAME`": a line that sets one of the values,
+/// in the files that the rule names or in the configuration files. Only a
+/// changed line counts, so an edit around the value is not a break.
+fn values(names: &str, place: Option<&str>, text: &Text) -> Option<Found> {
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$").expect("valid pattern"));
+    let mut found = Vec::new();
+    for part in LIST.split(names.trim()) {
+        let part = part.trim();
+        let name = text.code(part).unwrap_or(part);
+        if !NAME.is_match(name) {
+            return None;
+        }
+        found.push(name.to_string());
+    }
+    let (files, place) = match place {
+        Some(place) => {
+            let files = files_found(place, false, text)?.1;
+            let words = or_list(&files);
+            (files, words)
+        }
+        None => (
+            CONFIG_FILES.iter().map(|g| g.to_string()).collect(),
+            "configuration files".to_string(),
+        ),
+    };
+    let patterns = found
+        .iter()
+        .map(|name| format!(r"(?m)^\s*{name}\s*[:=].*$"))
+        .collect();
+    Some((
+        CODE_TEXT,
+        patterns,
+        format!("Edits of {place} that change {}", or_list(&found)),
+        Some(CodeScope {
+            files,
+            except_files: Vec::new(),
+            everywhere: true,
+            changes: true,
+        }),
+    ))
+}
+
 fn command_list(list: Vec<String>) -> Found {
     let looks_for = format!("Bash commands that run {}", or_list(&list));
     (FORBIDDEN_COMMAND, list, looks_for, None)
@@ -2016,7 +2248,7 @@ fn or_list(items: &[String]) -> String {
 /// An option, like `--force`, in a code span or not.
 fn flag(word: &str, text: &Text) -> Option<String> {
     static FLAG: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^--?[a-z0-9][a-z0-9-]*$").expect("valid pattern"));
+        LazyLock::new(|| Regex::new(r"^--?[A-Za-z0-9][A-Za-z0-9-]*$").expect("valid pattern"));
     let word = text.code(word).unwrap_or(word);
     FLAG.is_match(word).then(|| word.to_string())
 }

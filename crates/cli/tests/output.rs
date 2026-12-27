@@ -264,6 +264,7 @@ NOT CHECKED YET (12)
 Next
   List all of them                yourowneval rules --all
   Read a rule in full             yourowneval show 6
+  Check more rules                yourowneval prompt
 ";
 
 const RULES_ALL: &str = "\
@@ -289,6 +290,7 @@ NOT CHECKED YET (12)
 
 Next
   Read a rule in full             yourowneval show 6
+  Check more rules                yourowneval prompt
 ";
 
 const RULES_FULL: &str = "\
@@ -464,7 +466,9 @@ fn steps(text: &str) -> Vec<String> {
     let Some((_, next)) = text.split_once("\nNext\n") else {
         return Vec::new();
     };
+    // The section ends at the first empty line.
     next.lines()
+        .take_while(|line| !line.is_empty())
         .map(|line| {
             assert!(line.len() > 34, "{line}");
             line[34..].to_string()
@@ -485,7 +489,7 @@ fn each_step_of_next_works_as_printed() {
     let rules = home.ok(&["rules"]);
     commands.extend(steps(&report));
     commands.extend(steps(&rules));
-    assert_eq!(commands.len(), 6, "{report}{rules}");
+    assert_eq!(commands.len(), 7, "{report}{rules}");
     for command in &commands {
         let args: Vec<&str> = command.split(' ').collect();
         assert_eq!(args[0], "yourowneval");

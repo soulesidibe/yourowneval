@@ -23,7 +23,16 @@ fn counts(entries: &Entries) -> (usize, usize, usize) {
 
 fn run_decide(mode: Mode, input: &str) -> (Option<Entries>, String) {
     let mut out = Vec::new();
-    let entries = decide(&sample(), 1, mode, &mut Cursor::new(input), &mut out, PLAIN).unwrap();
+    let entries = decide(
+        &sample(),
+        None,
+        1,
+        mode,
+        &mut Cursor::new(input),
+        &mut out,
+        PLAIN,
+    )
+    .unwrap();
     (entries, String::from_utf8(out).unwrap())
 }
 
@@ -109,7 +118,7 @@ fn accept_all_takes_every_suggestion() {
 #[test]
 fn a_suggestion_in_color() {
     let plan = sample();
-    let color = describe(&plan.proposals[0], 1, 2, COLOR);
+    let color = describe(&Shown::of(&plan.proposals[0]), 1, 2, COLOR);
     assert_eq!(
         color,
         "\x1b[1mSuggestion 1 of 2\x1b[0m\n\
@@ -119,7 +128,10 @@ fn a_suggestion_in_color() {
          Breaks in the last 30 days: \x1b[1;32m0\x1b[0m in 0 checks\n\
          Label: \x1b[1mNever use npx\x1b[0m\n"
     );
-    assert_eq!(strip(&color), describe(&plan.proposals[0], 1, 2, PLAIN));
+    assert_eq!(
+        strip(&color),
+        describe(&Shown::of(&plan.proposals[0]), 1, 2, PLAIN)
+    );
 }
 
 const SAVED: &str = "[[rule]]\nid = \"no-npx\"\nlabel = \"Never use npx\"\ntype = \"forbidden_command\"\n\
@@ -197,7 +209,7 @@ fn judgment_output(mode: Mode) -> String {
         .collect();
     let plan = plan(&[file], &RulesFile::default(), &[], None);
     let mut out = Vec::new();
-    let entries = decide(&plan, 1, mode, &mut Cursor::new(""), &mut out, PLAIN).unwrap();
+    let entries = decide(&plan, None, 1, mode, &mut Cursor::new(""), &mut out, PLAIN).unwrap();
     let mut out = String::from_utf8(out).unwrap();
     if let Some(entries) = entries {
         let file = parse(&entries.toml.concat()).unwrap();
@@ -248,4 +260,566 @@ fn after_the_save_with_no_new_rule_only_the_report_is_next() {
         "\n  1  rule is checked\n  0  new rules are not checked yet\n\n\
          Next\n  See your report                 yourowneval\n"
     );
+}
+
+/// A folder of the tool for one test, removed at the end.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new(name: &str, rules_toml: &str, proposals_toml: Option<&str>) -> Folder {
+        let path =
+            std::env::temp_dir().join(format!("yourowneval-init-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("rules.toml"), rules_toml).unwrap();
+        if let Some(text) = proposals_toml {
+            fs::write(path.join("proposals.toml"), text).unwrap();
+        }
+        Folder(path)
+    }
+
+    fn rules(&self) -> String {
+        fs::read_to_string(self.0.join("rules.toml")).unwrap()
+    }
+
+    fn proposals(&self) -> Option<String> {
+        fs::read_to_string(self.0.join("proposals.toml")).ok()
+    }
+
+    /// Runs init on the rule `files` and the `events`, with this input.
+    fn init(
+        &self,
+        files: &[&str],
+        events: &[yourowneval_core::logs::Event],
+        mode: Mode,
+        input: &str,
+    ) -> String {
+        let existing = match rules::read(&self.0) {
+            Err(rules::Error::Missing) => RulesFile::default(),
+            other => other.unwrap(),
+        };
+        let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        let plan = plan(&files, &existing, events, None);
+        let mut claude = claude_entries(&self.0, &existing, &plan).unwrap();
+        if let Some(claude) = &mut claude {
+            proposals::count(&mut claude.rules, events, None);
+        }
+        let mut out = Vec::new();
+        answer(
+            &self.0,
+            &plan,
+            claude.as_ref(),
+            files.len(),
+            mode,
+            &mut Cursor::new(input),
+            &mut out,
+            PLAIN,
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const RULE_FILE: &str = "\
+- Never use npx.
+- Never open the store database directly.
+- Never touch the old cache folder.
+- The store must keep its data between two starts.
+- The bundle has one file for each page.
+- Keep functions short.
+";
+
+/// What init saved before: the first rule is checked, and the others are
+/// not.
+const BEFORE: &str = r#"[[rule]]
+id = "never-use-npx"
+label = "Never use npx"
+text = "Never use npx."
+type = "forbidden_command"
+commands = ["npx"]
+
+[[judgment]]
+text = "Never open the store database directly."
+
+[[judgment]]
+text = "Never touch the old cache folder."
+
+[[judgment]]
+text = "The store must keep its data between two starts."
+
+[[judgment]]
+text = "The bundle has one file for each page."
+
+[[judgment]]
+text = "Keep functions short."
+"#;
+
+const PROPOSALS: &str = r#"[[rule]]
+text = "Never open the store database directly."
+label = "Never open the store database directly"
+type = "forbidden_command"
+commands = ["sqlite3 store.db"]
+
+[[rule]]
+text = "Never touch the old cache folder."
+label = "Never touch the old cache folder"
+type = "protected_files"
+files = ["old-cache/**"]
+
+[[information]]
+text = "The store must keep its data between two starts."
+
+[[information]]
+text = "The bundle has one file for each page."
+
+[[person]]
+text = "Keep functions short."
+"#;
+
+#[test]
+fn the_checks_of_claude_are_asked_like_the_suggestions_and_the_file_goes() {
+    let folder = Folder::new("right", BEFORE, Some(PROPOSALS));
+    let out = folder.init(&[RULE_FILE], &[], Mode::Ask, "y\nn\ny\n");
+    assert!(
+        out.contains(
+            "\nSuggestion 1 of 2\nProposed by Claude\n\
+             Rule: Never open the store database directly.\n\
+             Type: forbidden_command\n\
+             Looks for: Bash commands that run sqlite3 store.db\n\
+             Breaks in the last 30 days: 0 in 0 checks\n\
+             Label: Never open the store database directly\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "\n  The store must keep its data between two starts.\n  \
+             The bundle has one file for each page.\n\
+             2 texts are only information. Take them out of the list? y/n "
+        ),
+        "{out}"
+    );
+    assert!(
+        out.ends_with(
+            "\n  1  new rule is checked\n  \
+             2  rules need a person to judge\n  \
+             2  texts are only information, removed from the list\n  \
+             1  check refused\n\n\
+             Next\n  See your report                 yourowneval\n  \
+             See the rules                   yourowneval rules\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(folder.proposals(), None, "the file is removed");
+    let file = rules::read(&folder.0).unwrap();
+    assert_eq!(file.rules.len(), 2);
+    let rule = &file.rules[1];
+    assert_eq!(rule.id, "never-open-the-store-database-directly");
+    assert_eq!(
+        rule.text.as_deref(),
+        Some("Never open the store database directly.")
+    );
+    assert!(file.unchecked().is_empty());
+    // The refused check needs a person, and is not asked again.
+    assert_eq!(
+        file.for_person(),
+        ["Never touch the old cache folder.", "Keep functions short."]
+    );
+    // The list has as many rules for a person as the summary.
+    let list = crate::list::render(&file, crate::list::Mode::Short, PLAIN);
+    assert!(list.contains("\nA PERSON MUST JUDGE (2)\n"), "{list}");
+    assert_eq!(file.information.len(), 2);
+    let again = folder.init(&[RULE_FILE], &[], Mode::Ask, "");
+    assert!(again.contains("No new rule to suggest."), "{again}");
+    assert!(!again.contains("Paste this"), "{again}");
+}
+
+#[test]
+fn a_text_that_init_suggests_itself_is_asked_once() {
+    const RULES: &str = "- Never pass `--skip-cache`.\n- Keep functions short.\n";
+    const CLAUDE: &str = r#"[[rule]]
+text = "Never pass `--skip-cache`."
+label = "No skip cache"
+type = "forbidden_command"
+commands = ["* --skip-cache"]
+
+[[person]]
+text = "Keep functions short."
+"#;
+    let saved = "[[judgment]]\ntext = \"Never pass `--skip-cache`.\"\n\n\
+                 [[judgment]]\ntext = \"Keep functions short.\"\n";
+    let only_rule = CLAUDE.split("\n\n").next().unwrap();
+    // The text is saved as not checked, or it is not saved yet.
+    for (name, before, claude) in [("once-saved", saved, CLAUDE), ("once-new", "", only_rule)] {
+        let folder = Folder::new(name, before, Some(claude));
+        let out = folder.init(&[RULES], &[], Mode::Ask, "y\n");
+        assert!(out.contains("\nSuggestion 1 of 1\nRule: "), "{out}");
+        assert!(!out.contains("Proposed by Claude"), "{out}");
+        assert!(!out.contains("cannot be used"), "{out}");
+        assert_eq!(folder.proposals(), None, "{name}");
+        let file = rules::read(&folder.0).unwrap();
+        assert_eq!(file.rules.len(), 1, "{name}");
+        assert_eq!(file.rules[0].label, "Never pass --skip-cache");
+        let person: &[&str] = if claude == CLAUDE {
+            &["Keep functions short."]
+        } else {
+            &[]
+        };
+        assert_eq!(file.for_person(), person, "{name}");
+    }
+}
+
+#[test]
+fn each_wrong_entry_gives_one_line_and_the_others_still_work() {
+    let wrong = format!(
+        "{PROPOSALS}\n[[rule]]\ntext = \"Never use the moon.\"\nlabel = \"Moon\"\n\
+         type = \"forbidden_command\"\ncommands = [\"moon\"]\n\n\
+         [[rule]]\ntext = \"Write clear names.\"\nlabel = \"Short\"\ntype = \"size_check\"\n\n\
+         [[rule]]\ntext = \"Use short lines.\"\nlabel = \"Short\"\ntype = \"code_text\"\n\
+         forbidden = [\"(\"]\nfiles = [\"*.rs\"]\n"
+    );
+    let before = format!(
+        "{BEFORE}\n[[judgment]]\ntext = \"Write clear names.\"\n\n\
+         [[judgment]]\ntext = \"Use short lines.\"\n"
+    );
+    let folder = Folder::new("wrong", &before, Some(&wrong));
+    let out = folder.init(&[RULE_FILE], &[], Mode::Ask, "y\ny\ny\n");
+    assert!(
+        out.contains(
+            "\n3 entries of proposals.toml cannot be used. They stay in the file:\n\
+             \x20 Entry 6, line 22: The text is not a rule of rules.toml that is not checked.\n\
+             \x20 Entry 7, line 28: The type size_check is not known."
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("\n  Entry 8, line 33: This regular expression is not valid: "),
+        "{out}"
+    );
+    // The right entries are still asked and saved.
+    assert!(out.contains("2  new rules are checked"), "{out}");
+    assert_eq!(rules::read(&folder.0).unwrap().rules.len(), 3);
+    assert_eq!(folder.proposals(), Some(wrong), "the file is kept");
+}
+
+#[test]
+fn a_damaged_file_gives_its_error_and_init_still_works() {
+    let folder = Folder::new("damaged", BEFORE, Some("[[rule]\ntext = 1\n"));
+    let out = folder.init(&[RULE_FILE], &[], Mode::Ask, "");
+    assert!(
+        out.contains(
+            "\n1 entry of proposals.toml cannot be used. It stays in the file:\n  \
+             Cannot use proposals.toml. Line 1: "
+        ),
+        "{out}"
+    );
+    assert_eq!(folder.rules(), BEFORE);
+    assert!(folder.proposals().is_some());
+    // The entries wait for a fix, so there is nothing to paste.
+    assert!(!out.contains("Paste this"), "{out}");
+}
+
+#[test]
+fn a_text_with_control_characters_is_never_printed_as_it_is() {
+    let bad = "\u{1b}]0;x\u{7}\u{9b}2J\u{202e}";
+    let before = format!(
+        "[[declined]]\nid = \"no-em-dash\"\n\n[[declined]]\nid = \"no-co-author\"\n\n\
+         [[declined]]\nid = \"no-no-verify\"\n\n\
+         [[judgment]]\ntext = \"Never open {} the store.\"\n",
+        bad.chars()
+            .map(|c| format!("\\u{:04X}", u32::from(c)))
+            .collect::<String>()
+    );
+    let proposals = before[before.find("[[judgment]]").unwrap()..]
+        .replace("[[judgment]]", "[[rule]]")
+        + "label = \"Never open \\u001B[2J the store\"\ntype = \"forbidden_command\"\n\
+           commands = [\"sqlite3 store.db\"]\n";
+    let folder = Folder::new("control", &before, Some(&proposals));
+    let out = folder.init(&[], &[], Mode::Ask, "y\n");
+    assert!(
+        !out.chars()
+            .any(|c| (c.is_control() && c != '\n') || c == '\u{202e}'),
+        "{out:?}"
+    );
+    assert!(
+        out.contains("Rule: Never open ?]0;x??2J? the store."),
+        "{out}"
+    );
+    let file = rules::read(&folder.0).unwrap();
+    assert_eq!(
+        file.rules[0].text.as_deref(),
+        Some(format!("Never open {bad} the store.").as_str()),
+        "the text stays exact, to find the rule loaded"
+    );
+    assert_eq!(file.rules[0].label, "Never open ?[2J the store");
+}
+
+#[test]
+fn the_end_of_the_input_keeps_the_answers_and_the_file() {
+    let folder = Folder::new("stop", BEFORE, Some(PROPOSALS));
+    let out = folder.init(&[RULE_FILE], &[], Mode::Ask, "y\n");
+    assert!(out.contains("Suggestion 2 of 2\n"), "{out}");
+    // The information is not asked once the input ended.
+    assert!(!out.contains("Take them out"), "{out}");
+    assert_eq!(folder.proposals().as_deref(), Some(PROPOSALS));
+    let file = rules::read(&folder.0).unwrap();
+    assert_eq!(file.rules.len(), 2);
+    // The texts for a person need no question, so they are saved.
+    assert_eq!(file.for_person(), ["Keep functions short."]);
+    assert!(!out.contains("Paste this"), "{out}");
+
+    // Next time, the answered entries are left out with no error.
+    let out = folder.init(&[RULE_FILE], &[], Mode::Ask, "y\ny\n");
+    assert!(
+        out.contains("Suggestion 1 of 1\nProposed by Claude\nRule: Never touch"),
+        "{out}"
+    );
+    assert!(!out.contains("cannot be used"), "{out}");
+    assert_eq!(folder.proposals(), None);
+}
+
+#[test]
+fn yes_never_accepts_an_entry_of_claude() {
+    let folder = Folder::new("yes", BEFORE, Some(PROPOSALS));
+    let out = folder.init(&[RULE_FILE], &[], Mode::AcceptAll, "");
+    assert!(!out.contains("Proposed by Claude"), "{out}");
+    assert!(
+        out.contains(
+            "\n--yes never accepts the entries of proposals.toml. \
+             Run yourowneval init in a terminal to answer them.\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(folder.rules(), BEFORE);
+    assert_eq!(folder.proposals().as_deref(), Some(PROPOSALS));
+    assert!(!out.contains("Paste this"), "{out}");
+}
+
+#[test]
+fn without_a_terminal_the_checks_of_claude_are_printed_with_their_breaks() {
+    let folder = Folder::new("print", BEFORE, Some(PROPOSALS));
+    let out = folder.init(&[RULE_FILE], &[], Mode::PrintOnly, "");
+    assert!(out.contains("Proposed by Claude\n"), "{out}");
+    assert!(
+        out.contains("Breaks in the last 30 days: 0 in 0 checks\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("2 texts are only information. Take them out of the list? y/n\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\n1 rule is for a person to judge.\n"),
+        "{out}"
+    );
+    assert!(
+        out.ends_with("or add --yes to accept all suggestions.\n"),
+        "{out}"
+    );
+    assert_eq!(folder.rules(), BEFORE);
+    assert_eq!(folder.proposals().as_deref(), Some(PROPOSALS));
+}
+
+#[test]
+fn texts_kept_as_rules_after_a_no_are_still_answered() {
+    let only = "[[information]]\ntext = \"The bundle has one file for each page.\"\n";
+    let folder = Folder::new("keep", BEFORE, Some(only));
+    let out = folder.init(&[RULE_FILE], &[], Mode::Ask, "maybe\nn\n");
+    assert!(out.contains("Please answer y or n."), "{out}");
+    assert!(
+        out.contains("1 text is only information. Take it out of the list? y/n "),
+        "{out}"
+    );
+    assert_eq!(folder.rules(), BEFORE);
+    assert_eq!(folder.proposals(), None);
+    // The texts are not checked yet, so Claude can read them.
+    assert!(
+        out.ends_with(
+            "\n5 rules are not checked yet. Your Claude can write checks for some of them.\n\
+             Paste this in Claude Code. It uses some of your Claude limit, once:\n\n  \
+             Run \"yourowneval prompt\" and do what it says.\n"
+        ),
+        "{out}"
+    );
+}
+
+/// A time in the format of the logs, `minutes` before now.
+fn minutes_ago(minutes: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let time = yourowneval_core::logs::Timestamp(now - minutes * 60_000).to_string();
+    time.replace(' ', "T").replace("TUTC", ".000Z")
+}
+
+#[test]
+fn a_new_user_goes_from_init_to_the_report_with_the_checks_of_claude() {
+    const CLAUDE_MD: &str = "\
+# Rules
+
+- Never use npx.
+- Never open the store database directly.
+- The store must keep its data between two starts.
+- Keep functions short.
+";
+    let logs = Folder::new("new-user-logs", "", None);
+    let project = logs.0.join("-work-app");
+    fs::create_dir_all(&project).unwrap();
+    let mut lines = vec![serde_json::json!({
+        "type": "attachment", "uuid": "r1", "timestamp": minutes_ago(30), "sessionId": "s1",
+        "attachment": {"type": "instructions", "files": [
+            {"path": "/work/app/CLAUDE.md", "type": "Project", "content": CLAUDE_MD}]}
+    })];
+    for (n, command) in ["sqlite3 store.db .tables", "ls", "npx thing"]
+        .iter()
+        .enumerate()
+    {
+        lines.push(serde_json::json!({
+            "type": "assistant", "uuid": format!("a{n}"), "timestamp": minutes_ago(20 - n as i64),
+            "sessionId": "s1", "version": "2.1.330", "cwd": "/work/app",
+            "message": {"id": format!("m{n}"), "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": format!("t{n}"), "name": "Bash",
+                 "input": {"command": command}}]}
+        }));
+    }
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(project.join("s1.jsonl"), text).unwrap();
+    let events = yourowneval_core::logs::read(&logs.0, 30, std::time::SystemTime::now())
+        .unwrap()
+        .events;
+
+    // A new user, with no rules.toml yet.
+    let folder = Folder::new("new-user", "", None);
+    fs::remove_file(folder.0.join("rules.toml")).unwrap();
+    let out = folder.init(&[CLAUDE_MD], &events, Mode::Ask, "y\n");
+    let paste = "\n3 rules are not checked yet. Your Claude can write checks for some of them.\n\
+                 Paste this in Claude Code. It uses some of your Claude limit, once:\n\n  \
+                 Run \"yourowneval prompt\" and do what it says.\n";
+    assert!(out.ends_with(paste), "{out}");
+
+    // The text of the prompt names the files that Claude reads and writes.
+    let prompt = crate::prompt::text(&folder.0.to_string_lossy());
+    assert!(prompt.contains("rules.toml"), "{prompt}");
+    assert!(prompt.contains("proposals.toml"), "{prompt}");
+
+    // What Claude writes after it reads the rules.
+    fs::write(
+        folder.0.join("proposals.toml"),
+        r#"[[rule]]
+text = "Never open the store database directly."
+label = "Never open the store database directly"
+type = "forbidden_command"
+commands = ["sqlite3 store.db"]
+
+[[information]]
+text = "The store must keep its data between two starts."
+
+[[person]]
+text = "Keep functions short."
+"#,
+    )
+    .unwrap();
+    let out = folder.init(&[CLAUDE_MD], &events, Mode::Ask, "y\ny\n");
+    assert!(
+        out.contains("Breaks in the last 30 days: 1 in 3 checks\n"),
+        "{out}"
+    );
+    assert!(
+        out.ends_with(
+            "\n  1  new rule is checked\n  \
+             1  rule needs a person to judge\n  \
+             1  text is only information, removed from the list\n\n\
+             Next\n  See your report                 yourowneval\n  \
+             See the rules                   yourowneval rules\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(folder.proposals(), None);
+
+    let report = crate::report::run(
+        30,
+        &logs.0,
+        false,
+        &folder.0,
+        PLAIN,
+        crate::report::Format::Text,
+        false,
+    )
+    .unwrap();
+    assert!(
+        report.contains("Never open the store database directly      1 of 3"),
+        "{report}"
+    );
+    assert!(report.contains("Never use npx"), "{report}");
+
+    let file = rules::read(&folder.0).unwrap();
+    let rules = crate::list::render(&file, crate::list::Mode::Short, PLAIN);
+    assert!(
+        rules.contains(
+            "\nA PERSON MUST JUDGE (1)\n\
+             yourowneval cannot tell if Claude follows these rules.\n  \
+             3  Keep functions short.\n"
+        ),
+        "{rules}"
+    );
+    assert!(!rules.contains("NOT CHECKED YET"), "{rules}");
+    assert!(!rules.contains("yourowneval prompt"), "{rules}");
+
+    // Claude read every rule, so there is nothing more to paste.
+    let out = folder.init(&[CLAUDE_MD], &events, Mode::Ask, "");
+    assert!(!out.contains("Paste this"), "{out}");
+}
+
+#[test]
+fn a_refused_text_is_not_counted_in_the_invitation() {
+    const RULES: &str = "- Never pass `--skip-cache`.\n";
+    let saved = "[[judgment]]\ntext = \"Never pass `--skip-cache`.\"\n";
+    let folder = Folder::new("refused-invitation", saved, None);
+    let out = folder.init(&[RULES], &[], Mode::Ask, "n\n");
+    assert!(!out.contains("Paste this"), "{out}");
+    let again = folder.init(&[RULES], &[], Mode::Ask, "");
+    assert!(!again.contains("Paste this"), "{again}");
+    // The other lists do not change: the text is still not checked.
+    let file = rules::read(&folder.0).unwrap();
+    assert_eq!(file.unchecked(), ["Never pass `--skip-cache`."]);
+    let list = crate::list::render(&file, crate::list::Mode::Short, PLAIN);
+    assert!(list.contains("NOT CHECKED YET (1)\n"), "{list}");
+    assert!(!list.contains("Check more rules"), "{list}");
+
+    // Another rule that is not checked is still counted, alone.
+    const MORE: &str = "- Never pass `--skip-cache`.\n- Keep functions short.\n";
+    let out = folder.init(&[MORE], &[], Mode::Ask, "");
+    assert!(
+        out.ends_with(
+            "\n1 rule is not checked yet. Your Claude can try to write a check for it.\n\
+             Paste this in Claude Code. It uses some of your Claude limit, once:\n\n  \
+             Run \"yourowneval prompt\" and do what it says.\n"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_summary_counts_a_refused_suggestion_of_init() {
+    const RULES: &str = "- Never pass `--skip-cache`.\n- Keep functions short.\n";
+    const CLAUDE: &str = "[[person]]\ntext = \"Keep functions short.\"\n";
+    let saved = "[[judgment]]\ntext = \"Never pass `--skip-cache`.\"\n\n\
+                 [[judgment]]\ntext = \"Keep functions short.\"\n";
+    let folder = Folder::new("refused-own", saved, Some(CLAUDE));
+    let out = folder.init(&[RULES], &[], Mode::Ask, "n\n");
+    assert!(
+        out.contains(
+            "\n  1  rule needs a person to judge\n  \
+             1  check refused\n\nNext\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(folder.proposals(), None);
 }

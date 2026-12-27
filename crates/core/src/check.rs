@@ -501,7 +501,10 @@ fn code_text(rule: &CodeRule, input: &ToolInput) -> Option<Outcome> {
         } if rule.everywhere => (notebook_path, vec![("", source)], true),
         _ => return None,
     };
-    if !rule.covers(path) || parts.iter().all(|(_, new)| new.is_empty()) {
+    // A changed value can only be told from the old text, which a whole
+    // file does not have.
+    if !rule.covers(path) || parts.iter().all(|(_, new)| new.is_empty()) || (rule.changes && whole)
+    {
         return None;
     }
     let lang = if rule.everywhere {
@@ -509,6 +512,13 @@ fn code_text(rule: &CodeRule, input: &ToolInput) -> Option<Outcome> {
     } else {
         Some(code::language(path)?)
     };
+    if rule.changes {
+        let found = parts.iter().find_map(|(old, new)| {
+            code::new_match(old, new, lang, &rule.forbidden)
+                .map(|range| Found::within(new, range.start, range.end))
+        });
+        return Some(found.map_or(Outcome::Followed, Outcome::Broken));
+    }
     let mut added = 0;
     let mut found = None;
     for (old, new) in parts {
@@ -532,7 +542,7 @@ fn forbidden_command(patterns: &[CommandPattern], command: &str) -> Outcome {
     shell::split(command)
         .commands
         .iter()
-        .find(|simple| patterns.iter().any(|p| p.matches(&simple.words)))
+        .find(|simple| patterns.iter().any(|p| p.matches_command(simple)))
         .map_or(Outcome::Followed, |simple| {
             Outcome::Broken(in_command(command, simple.words.join(" ")))
         })

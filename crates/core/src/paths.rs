@@ -13,6 +13,15 @@ pub fn tool_home() -> Result<PathBuf, Error> {
     tool_home_from(env::var_os("YOUROWNEVAL_HOME"), env::home_dir())
 }
 
+/// The folder of the tool as the user knows it: the value of
+/// `YOUROWNEVAL_HOME` when it is set, or `~/.yourowneval`.
+pub fn tool_home_name() -> String {
+    match non_empty(env::var_os("YOUROWNEVAL_HOME")) {
+        Some(dir) => dir.to_string_lossy().into_owned(),
+        None => "~/.yourowneval".to_string(),
+    }
+}
+
 /// `~/.yourowneval`, when `YOUROWNEVAL_HOME` does not name a folder. Only
 /// this folder of the tool gets its rights fixed: a folder that the user
 /// named keeps the rights that the user chose.

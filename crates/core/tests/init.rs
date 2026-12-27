@@ -130,6 +130,94 @@ text = "never use global state"
     assert!(!plan.nothing_checkable);
 }
 
+#[test]
+fn a_saved_judgment_text_that_a_new_form_checks_is_suggested_once() {
+    const FILE: &str = "\
+- Never pass `--skip-cache`.
+- Never hand-edit `VERSION_NAME`.
+- No loadScripts: the bundle loads all files
+";
+    // An older version could not check these texts, so it saved them.
+    let existing = parse(
+        r#"
+[[judgment]]
+text = "Never pass `--skip-cache`."
+
+[[judgment]]
+text = "Never hand-edit `VERSION_NAME`."
+
+[[judgment]]
+text = "No loadScripts: the bundle loads all files"
+"#,
+    )
+    .unwrap();
+    let events = vec![
+        rules_loaded(FILE),
+        bash("npm install --skip-cache", 2_000),
+        bash("grep -- --skip-cache notes.txt", 3_000),
+    ];
+    let first = plan(&[FILE.to_string()], &existing, &events, None);
+    let found: Vec<(&str, Vec<String>, usize, usize)> = first
+        .proposals
+        .iter()
+        .map(|p| {
+            (
+                p.suggestion.kind,
+                p.suggestion.patterns.clone(),
+                p.checks,
+                p.breaks,
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "forbidden_command",
+                vec!["* --skip-cache".to_string()],
+                2,
+                1
+            ),
+            (
+                "code_text",
+                vec![r"(?m)^\s*VERSION_NAME\s*[:=].*$".to_string()],
+                0,
+                0
+            ),
+            ("code_text", vec![r"\bloadScripts\b".to_string()], 0, 0),
+        ]
+    );
+    assert!(first.judgment.is_empty());
+
+    let mut existing = existing;
+    existing
+        .declined
+        .push(Declined::Text("Never pass `--skip-cache`.".to_string()));
+    let again = plan(&[FILE.to_string()], &existing, &events, None);
+    let texts: Vec<Option<&str>> = again.proposals.iter().map(|p| p.text.as_deref()).collect();
+    assert_eq!(
+        texts,
+        [
+            Some("Never hand-edit `VERSION_NAME`."),
+            Some("No loadScripts: the bundle loads all files")
+        ]
+    );
+}
+
+#[test]
+fn a_text_that_is_only_information_is_never_suggested_again() {
+    const FILE: &str = "- The store keeps its data between two starts.\n- Never use `npx`.\n";
+    let existing = parse(
+        "[[judgment]]\ntext = \"The store keeps its data between two starts.\"\n\n\
+         [[information]]\ntext = \"The store keeps its data between two starts.\"\n\n\
+         [[information]]\ntext = \"Never use `npx`.\"\n",
+    )
+    .unwrap();
+    let plan = plan(&[FILE.to_string()], &existing, &[], None);
+    assert!(plan.judgment.is_empty(), "{:?}", plan.judgment);
+    assert!(plan.proposals.is_empty());
+}
+
 fn plan_again(existing: &RulesFile) -> yourowneval_core::init::Plan {
     plan(&[PROJECT.to_string()], existing, &[], None)
 }

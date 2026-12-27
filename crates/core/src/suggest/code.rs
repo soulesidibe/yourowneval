@@ -1123,6 +1123,7 @@ fn scoped(
             files,
             except_files,
             everywhere,
+            changes: false,
         }),
     ))
 }
@@ -1156,6 +1157,7 @@ pub fn text_places(places: &[&str], tests: bool) -> Option<CodeScope> {
             Vec::new()
         },
         everywhere: true,
+        changes: false,
     })
 }
 

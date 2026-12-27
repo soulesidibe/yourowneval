@@ -40,7 +40,7 @@ pub fn find<'a>(file: &'a RulesFile, wanted: &str) -> Result<Target<'a>, String>
     if wanted.is_empty() || !wanted.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("No rule has the id {wanted} in rules.toml."));
     }
-    let unchecked = file.unchecked();
+    let unchecked = file.not_checked();
     let target = match wanted.parse::<usize>() {
         Ok(0) | Err(_) => None,
         Ok(n) if n <= file.rules.len() => Some(Target::Checked(file.rules[n - 1].id.as_str())),

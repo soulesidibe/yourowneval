@@ -809,5 +809,33 @@ pub fn change(
     }
 }
 
+/// The first match in `new` whose text is not a match in `old`, letter for
+/// letter, as when a value changes from `1.2` to `1.3`. With a `lang`, only
+/// the code of each text counts, read from the start of the code.
+pub fn new_match(
+    old: &str,
+    new: &str,
+    lang: Option<&Lang>,
+    forbidden: &[Regex],
+) -> Option<Range<usize>> {
+    let (old, new) = match lang {
+        Some(lang) => (
+            read(old, lang, Start::Code, false).code,
+            read(new, lang, Start::Code, false).code,
+        ),
+        None => (old.to_string(), new.to_string()),
+    };
+    let before: Vec<&str> = forbidden
+        .iter()
+        .flat_map(|r| r.find_iter(&old).map(|m| m.as_str()))
+        .collect();
+    forbidden
+        .iter()
+        .flat_map(|r| r.find_iter(&new))
+        .filter(|m| !before.contains(&m.as_str()))
+        .map(|m| m.range())
+        .min_by_key(|range| range.start)
+}
+
 #[cfg(test)]
 mod tests;

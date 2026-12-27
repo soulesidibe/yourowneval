@@ -6,7 +6,8 @@ is set. `yourowneval init` writes the file for you, and you can change it by
 hand. `yourowneval rules` lists what it holds.
 
 Each rule has a number: the rules of `[[rule]]` come first, in the order of
-the file, then the rules that are not checked. A number changes when
+the file, then the rules that are not checked yet, then the rules that a
+person must judge. A number changes when
 `rules.toml` changes, so a script must use the id of a rule, not its number.
 
 There are seven types of rules. Each one is described below, with an example.
@@ -58,6 +59,27 @@ commands = ["git push --force", "git push -f"]
 - A rule cannot name `sudo`, `env`, `command`, `time`, `nohup` or `exec`.
   The tool reads the command that they run, so `sudo npx jest` breaks a rule
   about `npx`.
+- A word like `NAME=value` after the program can be in any place, like an
+  option. `make SKIP_TESTS=true` matches `make build SKIP_TESTS=true`, and
+  `SKIP_TESTS=true make build` too.
+- `*` as the program is any program, so `* --skip-cache` or `* SIGNING=off`
+  matches each command that has this option or this value. A program that
+  only reads or prints text, like `grep`, `rg`, `echo` or `cat`, never
+  breaks a rule with `*`. A text in quotes, like the message of a commit, is
+  not an option or a value either.
+- `init` suggests `*` for a text like "Never pass `--skip-cache`", and for
+  "Never pass `--skip-cache` to buildtool" when the word after "to" is not a
+  program that it knows. It never suggests `*` for an option with one letter,
+  like `-n`, because it means something different for each program.
+
+```toml
+[[rule]]
+id = "never-pass-skip-cache"
+label = "Never pass --skip-cache"
+text = "Never pass `--skip-cache`."
+type = "forbidden_command"
+commands = ["* --skip-cache"]
+```
 
 ## protected_files
 
@@ -158,6 +180,30 @@ where = "all"
   text it replaces, so code that was already in the file is not a break. A
   `Write` replaces a whole file, and the log does not hold the old content,
   so a match in its content is a break.
+
+A value that must not be edited by hand, like a version that comes from git,
+needs `count = "changes"`. An edit from `VERSION_NAME: 1.2` to
+`VERSION_NAME: 1.3` has one match before and one after, so without this field
+it is not a break.
+
+```toml
+[[rule]]
+id = "no-hand-edit-version-name"
+label = "Never hand-edit VERSION_NAME"
+text = "Never hand-edit `VERSION_NAME`."
+type = "code_text"
+forbidden = ['(?m)^\s*VERSION_NAME\s*[:=].*$']
+files = ["*.yml", "*.toml", "*.properties"]
+where = "all"
+count = "changes"
+```
+
+- With `count = "changes"`, an edit breaks the rule when its new text has a
+  match that is not in the text it replaces, letter for letter. A value that
+  stays the same in a larger edit, or a value that is removed, is not a
+  break.
+- A `Write` is not a check, because the log does not hold the old content.
+- A change of `count` gives a new `version` of the rule for the totals.
 
 ## agent_files
 
@@ -314,3 +360,66 @@ When a newer version can check a text that is saved under `[[judgment]]`,
 `yourowneval init` suggests the check. The `[[judgment]]` entry stays in the
 file, but a text that is also the `text` of a rule is not counted or listed
 as a rule that is not checked.
+
+A text that a person must judge has `person = true`. `yourowneval rules`
+lists it under `A PERSON MUST JUDGE`, and `init` does not ask your Claude
+about it again. A text that is only information, not a rule, is saved as
+`[[information]]`. It is not counted, not listed and not suggested again.
+
+```toml
+[[judgment]]
+text = "Keep functions short."
+person = true
+
+[[information]]
+text = "The store keeps its data between two starts."
+```
+
+## Checks that your Claude writes
+
+`yourowneval prompt` prints a text for Claude Code. Claude reads the
+`[[judgment]]` entries of `rules.toml` and writes what it finds in
+`proposals.toml`, in the same folder. It never changes `rules.toml`. This
+uses some of your Claude limit, once. yourowneval itself sends nothing.
+
+```text
+[[rule]]
+text = "Never open the store database directly."
+label = "Never open the store database directly"
+type = "forbidden_command"
+commands = ["sqlite3 store.db"]
+
+[[information]]
+text = "The store keeps its data between two starts."
+
+[[person]]
+text = "Keep functions short."
+```
+
+- `[[rule]]` is a check, with the fields of its type. The tool makes the
+  `id` itself.
+- `[[information]]` is a text that is only information.
+- `[[person]]` is a text that a person must judge. `init` saves it as
+  `person = true` with no question.
+
+Each entry counts only when its `text` is a rule of `rules.toml` that is not
+checked. A check must also be a valid rule, like one with a valid pattern.
+`init` gives one line for each wrong entry, with its number and the reason,
+and still uses the other entries. When `init` suggests a check for the same
+text by itself, it shows only its own suggestion, and your answer to it also
+answers the entry.
+
+For a command with `*` as the program, `init` shows what the check looks
+for as `Bash commands that pass --skip-cache to any program`, and a label
+like `Never run * --skip-cache` becomes `Never pass --skip-cache`.
+
+`yourowneval init` shows each check like its own suggestions, with the line
+`Proposed by Claude`, and you answer y, n or e. It lists the texts that are
+only information and asks once if they leave the list. `init --yes` never
+accepts an entry of this file, and `init` without a terminal saves nothing
+from it. When you answered all the entries, `init` deletes the file. When
+entries are left or are wrong, it keeps the file.
+
+A check that you refuse stays a rule that a person must judge. The summary
+of `init` counts it in `rules need a person to judge`, as `yourowneval rules`
+does, and also in its own line, `checks refused`.

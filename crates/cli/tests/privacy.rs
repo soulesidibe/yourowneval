@@ -461,3 +461,71 @@ fn only_show_prints_the_code_of_an_edit() {
     let text = home.run(&["show", "no-civet", "--days", "36500"]);
     assert!(text.contains("civetcode"), "{text}");
 }
+
+/// The private places of the logs. The texts of the rules are the user's
+/// own, and `init` and `prompt` show them on purpose.
+fn assert_no_log_part(args: &[&str], text: &str) {
+    for (place, word) in SECRETS {
+        if place == "rule text" || place == "judgment text" {
+            continue;
+        }
+        assert!(
+            !text.contains(word),
+            "args {args:?} show the {place}: {text}"
+        );
+    }
+    assert!(
+        !text.contains("/work/"),
+        "args {args:?} show a path: {text}"
+    );
+}
+
+#[test]
+fn prompt_and_the_checks_of_claude_show_no_part_of_the_logs() {
+    let home = Home::new("proposals", Some(RULES));
+    let text = home.run(&["prompt"]);
+    assert!(text.contains("proposals.toml"), "{text}");
+    assert_no_log_part(&["prompt"], &text);
+
+    let proposals = home.path.join("eval/proposals.toml");
+    let entries = r#"[[rule]]
+text = "Keep ibexjudgment short."
+label = "Keep it short"
+type = "forbidden_command"
+commands = ["npx"]
+
+[[rule]]
+text = "A text that is not in rules.toml"
+label = "Unknown"
+type = "forbidden_command"
+commands = ["npx"]
+
+[[rule]]
+text = "Keep ibexjudgment short."
+label = "Wrong pattern"
+type = "code_text"
+forbidden = ["(civet"]
+files = ["*.ts"]
+"#;
+    let commands: [&[&str]; 4] = [&["init"], &["init", "--yes"], &["rules"], &[]];
+    for args in commands {
+        fs::write(&proposals, entries).unwrap();
+        let text = home.run(args);
+        assert_no_log_part(args, &text);
+        if args == ["init"] {
+            // The logs were read: the proposed check counts the npx call.
+            assert!(text.contains("Proposed by Claude"), "{text}");
+            assert!(
+                text.contains("Breaks in the last 30 days: 1 in 3"),
+                "{text}"
+            );
+        }
+    }
+
+    // A damaged file shows no part of the logs either.
+    fs::write(&proposals, "[[rule]\ntext = \"capybaracommand\n").unwrap();
+    let commands: [&[&str]; 2] = [&["init"], &["init", "--yes"]];
+    for args in commands {
+        assert_no_log_part(args, &home.run(args));
+    }
+}

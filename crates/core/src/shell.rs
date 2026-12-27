@@ -32,6 +32,12 @@ pub struct Command {
     /// The command is in a `$( ... )`, `<( ... )` or backtick, so its output
     /// is a value for another command.
     pub in_value: bool,
+    /// The words `NAME=value` before the program, also those given to
+    /// `env`: the values that the command gets.
+    pub assigns: Vec<String>,
+    /// One value for each word: the word starts with a quote, so it is a
+    /// text, like the message of a commit, and not an option.
+    pub quoted: Vec<bool>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -69,6 +75,8 @@ struct Word {
     plain: bool,
     /// Starts with `NAME=` or `NAME+=` outside quotes.
     assign: bool,
+    /// Starts with a quote.
+    quoted: bool,
     expanded: bool,
     /// Starts with the home folder and holds no other expansion.
     home: bool,
@@ -349,13 +357,20 @@ impl Parser {
         if start >= words.len() {
             return;
         }
+        let assigns = words[..start]
+            .iter()
+            .filter(|w| w.assign)
+            .map(|w| w.text.clone())
+            .collect();
         let mut texts = Vec::new();
+        let mut quoted = Vec::new();
         let mut expanded = Vec::new();
         let mut home = Vec::new();
         for word in words.into_iter().skip(start) {
             texts.push(word.text);
             expanded.push(word.expanded);
             home.push(word.home);
+            quoted.push(word.quoted);
         }
         let words = texts;
         let script = shell_script(&words).map(str::to_owned);
@@ -369,6 +384,8 @@ impl Parser {
                 home,
                 subshells: self.subshells.clone(),
                 in_value: self.in_value,
+                assigns,
+                quoted,
             },
         );
         self.ids.insert(slot, id);
@@ -528,6 +545,7 @@ impl Parser {
         let mut assign = false;
         let mut expanded = false;
         // The text so far can be a variable name.
+        let quoted = matches!(self.peek(), Some('\'' | '"'));
         let mut name = true;
         // A home folder as `$HOME` counts as an expansion, as before, but
         // not as one that hides the value.
@@ -618,6 +636,7 @@ impl Parser {
             text,
             plain,
             assign,
+            quoted,
             expanded,
             home,
         }

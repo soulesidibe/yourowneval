@@ -79,6 +79,7 @@ NOT CHECKED YET (12)
 Next
   List all of them                yourowneval rules --all
   Read a rule in full             yourowneval show 7
+  Check more rules                yourowneval prompt
 ";
 
 #[test]
@@ -114,7 +115,8 @@ fn all_lists_each_rule_on_one_line() {
     assert!(
         text.ends_with(
             "  16  Rule number 16.\n  17  Rule number 17.\n\n\
-             Next\n  Read a rule in full             yourowneval show 7\n"
+             Next\n  Read a rule in full             yourowneval show 7\n\
+             \x20 Check more rules                yourowneval prompt\n"
         ),
         "{text}"
     );
@@ -212,7 +214,8 @@ fn a_short_list_of_rules_has_no_step_to_list_all() {
     assert!(
         text.ends_with(
             "NOT CHECKED YET (1)\n  6  Keep functions short.\n\n\
-             Next\n  Read a rule in full             yourowneval show 6\n"
+             Next\n  Read a rule in full             yourowneval show 6\n\
+             \x20 Check more rules                yourowneval prompt\n"
         ),
         "{text}"
     );
@@ -251,4 +254,46 @@ fn every_line_fits_in_80_columns() {
         "{out}"
     );
     assert!(out.contains("\n  1200  不要在生产环境"), "{out}");
+}
+
+#[test]
+fn the_rules_for_a_person_have_their_own_section_after_the_others() {
+    let text = format!(
+        "{CHECKED}\n[[judgment]]\ntext = \"Write clear names.\"\nperson = true\n\n\
+         [[judgment]]\ntext = \"Keep functions short.\"\n\n\
+         [[judgment]]\ntext = \"The store keeps its data.\"\n\n\
+         [[information]]\ntext = \"The store keeps its data.\"\n"
+    );
+    let file = parse(&text).unwrap();
+    let out = render(&file, Mode::Short, PLAIN);
+    assert!(
+        out.ends_with(
+            "\nNOT CHECKED YET (1)\n  6  Keep functions short.\n\n\
+             A PERSON MUST JUDGE (1)\n\
+             yourowneval cannot tell if Claude follows these rules.\n\
+             \x20 7  Write clear names.\n\n\
+             Next\n\
+             \x20 Read a rule in full             yourowneval show 6\n\
+             \x20 Check more rules                yourowneval prompt\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(strip(&render(&file, Mode::Short, COLOR)), out);
+    // The numbers are the same for show.
+    assert_eq!(
+        crate::show::find(&file, "7"),
+        Ok(crate::show::Target::Unchecked(7, "Write clear names."))
+    );
+
+    // With only rules for a person, there is no section of rules not
+    // checked yet, and nothing for Claude.
+    let file = parse("[[judgment]]\ntext = \"Write clear names.\"\nperson = true\n").unwrap();
+    assert_eq!(
+        render(&file, Mode::Short, PLAIN),
+        "A PERSON MUST JUDGE (1)\n\
+         yourowneval cannot tell if Claude follows these rules.\n\
+         \x20 1  Write clear names.\n\n\
+         Next\n\
+         \x20 Read a rule in full             yourowneval show 1\n"
+    );
 }

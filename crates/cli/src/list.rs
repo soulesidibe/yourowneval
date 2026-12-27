@@ -37,7 +37,8 @@ pub fn run(mode: Mode, style: Style) -> Result<String, String> {
 
 pub fn render(file: &RulesFile, mode: Mode, style: Style) -> String {
     let unchecked = file.unchecked();
-    if file.rules.is_empty() && unchecked.is_empty() {
+    let person = file.for_person();
+    if file.rules.is_empty() && unchecked.is_empty() && person.is_empty() {
         let steps = [("Choose the rules to check", "yourowneval init".to_string())];
         return format!("No rule in rules.toml yet.\n{}", next(&steps, style));
     }
@@ -69,48 +70,70 @@ pub fn render(file: &RulesFile, mode: Mode, style: Style) -> String {
             }
         }
     }
-    if unchecked.is_empty() {
-        return out;
-    }
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    out.push_str(&format!(
-        "{} ({})\n",
-        style.bold("NOT CHECKED YET"),
-        unchecked.len()
-    ));
-    let first = file.rules.len() + 1;
-    let shown = match mode {
-        Mode::Short => unchecked.len().min(SHORT_LIST),
-        _ => unchecked.len(),
-    };
-    if mode == Mode::Full {
-        let digits = digits(file.rules.len() + unchecked.len());
-        let indent = " ".repeat(digits + 4);
-        for (i, text) in unchecked.iter().enumerate() {
-            let text = full_text(text, &indent);
-            out.push_str(&format!(
-                "  {}  {}",
-                rule_number(first + i, digits, style),
-                text.trim_start()
-            ));
+    let digits = digits(file.rules.len() + unchecked.len() + person.len());
+    let mut first = file.rules.len() + 1;
+    let mut cut = None;
+    let mut more = false;
+    let sections = [
+        (style.bold("NOT CHECKED YET"), None, &unchecked),
+        (
+            style.bold("A PERSON MUST JUDGE"),
+            Some("yourowneval cannot tell if Claude follows these rules."),
+            &person,
+        ),
+    ];
+    for (title, note, texts) in sections {
+        if texts.is_empty() {
+            continue;
         }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{title} ({})\n", texts.len()));
+        if let Some(note) = note {
+            out.push_str(&format!("{note}\n"));
+        }
+        if mode == Mode::Full {
+            let indent = " ".repeat(digits + 4);
+            for (i, text) in texts.iter().enumerate() {
+                let text = full_text(text, &indent);
+                out.push_str(&format!(
+                    "  {}  {}",
+                    rule_number(first + i, digits, style),
+                    text.trim_start()
+                ));
+            }
+        } else {
+            let shown = match mode {
+                Mode::Short => texts.len().min(SHORT_LIST),
+                _ => texts.len(),
+            };
+            more |= shown < texts.len();
+            let items: Vec<(usize, &str)> = texts[..shown]
+                .iter()
+                .enumerate()
+                .map(|(i, text)| (first + i, *text))
+                .collect();
+            let (lines, this_cut) = short_lines(&items, digits, style);
+            out.push_str(&lines);
+            cut = cut.or((this_cut != items[0].0).then_some(this_cut));
+            cut.get_or_insert(items[0].0);
+        }
+        first += texts.len();
+    }
+    if mode == Mode::Full || (unchecked.is_empty() && person.is_empty()) {
         return out;
     }
-    let items: Vec<(usize, &str)> = unchecked[..shown]
-        .iter()
-        .enumerate()
-        .map(|(i, text)| (first + i, *text))
-        .collect();
-    let digits = digits(file.rules.len() + unchecked.len());
-    let (lines, cut) = short_lines(&items, digits, style);
-    out.push_str(&lines);
     let mut steps = Vec::new();
-    if shown < unchecked.len() {
+    if more {
         steps.push(("List all of them", "yourowneval rules --all".to_string()));
     }
-    steps.push(("Read a rule in full", format!("yourowneval show {cut}")));
+    if let Some(cut) = cut {
+        steps.push(("Read a rule in full", format!("yourowneval show {cut}")));
+    }
+    if !file.for_claude().is_empty() {
+        steps.push(("Check more rules", "yourowneval prompt".to_string()));
+    }
     out.push_str(&next(&steps, style));
     out
 }
