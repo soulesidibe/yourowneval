@@ -1,12 +1,13 @@
 //! Logs behind links: Claude Code follows them, so the tool does too, without
 //! a loop and without reading a file twice.
-#![cfg(unix)]
+
+mod support;
 
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use support::{To, below, links_permitted, symlink};
 use yourowneval_core::logs::{Agent, Block, EventKind, Logs, Stats, Timestamp, read};
 
 fn at(text: &str) -> SystemTime {
@@ -31,17 +32,51 @@ impl TempDir {
         self.0.join("logs")
     }
 
+    /// The folder, or `None` when this computer does not permit symbolic
+    /// links.
+    fn with_links(name: &str) -> Option<TempDir> {
+        let dir = TempDir::new(name);
+        links_permitted(&dir.0).then_some(dir)
+    }
+
     fn write(&self, relative: &str, content: &str) {
-        let path = self.0.join(relative);
+        let path = below(&self.0, relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
 
+    fn link_folder(&self, target: &str, link: &str) {
+        self.link(target, link, To::Folder);
+    }
+
+    fn link_file(&self, target: &str, link: &str) {
+        self.link(target, link, To::File);
+    }
+
     /// A link at `link` to `target`, both below the temporary folder.
-    fn link(&self, target: &str, link: &str) {
-        let link = self.0.join(link);
+    fn link(&self, target: &str, link: &str, to: To) {
+        let link = below(&self.0, link);
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        symlink(self.0.join(target), link).unwrap();
+        symlink(&below(&self.0, target), &link, to).unwrap();
+    }
+
+    /// A junction at `link` to `target`. The stable library cannot make
+    /// one, so cmd makes it.
+    #[cfg(windows)]
+    fn junction(&self, target: &str, link: &str) {
+        let link = below(&self.0, link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(below(&self.0, target))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn read(&self) -> Logs {
@@ -89,10 +124,12 @@ fn files(n: usize) -> Stats {
 
 #[test]
 fn a_link_to_a_project_folder_is_read() {
-    let dir = TempDir::new("project");
+    let Some(dir) = TempDir::with_links("project") else {
+        return;
+    };
     dir.write("logs/-work-here/s1.jsonl", &reply("s1", "u1", "Here."));
     dir.write("disk/-work-old/s2.jsonl", &reply("s2", "u2", "Old."));
-    dir.link("disk/-work-old", "logs/-work-old");
+    dir.link_folder("disk/-work-old", "logs/-work-old");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Here.", "Old."]);
     assert_eq!(logs.stats, files(2));
@@ -101,9 +138,11 @@ fn a_link_to_a_project_folder_is_read() {
 
 #[test]
 fn a_link_to_a_session_file_is_read() {
-    let dir = TempDir::new("session");
+    let Some(dir) = TempDir::with_links("session") else {
+        return;
+    };
     dir.write("disk/s2.jsonl", &reply("s2", "u2", "Old."));
-    dir.link("disk/s2.jsonl", "logs/-work-app/s2.jsonl");
+    dir.link_file("disk/s2.jsonl", "logs/-work-app/s2.jsonl");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Old."]);
     assert_eq!(logs.stats, files(1));
@@ -111,10 +150,12 @@ fn a_link_to_a_session_file_is_read() {
 
 #[test]
 fn a_link_below_a_session_keeps_the_place_of_the_subagent() {
-    let dir = TempDir::new("below");
+    let Some(dir) = TempDir::with_links("below") else {
+        return;
+    };
     dir.write("logs/-work-app/s1.jsonl", &reply("s1", "u1", "Main."));
     dir.write("disk/subs/agent-a.jsonl", &reply("s1", "u2", "Sub."));
-    dir.link("disk/subs", "logs/-work-app/s1/subagents");
+    dir.link_folder("disk/subs", "logs/-work-app/s1/subagents");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Main.", "Sub."]);
     let sub = logs
@@ -127,10 +168,12 @@ fn a_link_below_a_session_keeps_the_place_of_the_subagent() {
 
 #[test]
 fn two_links_to_one_folder_read_it_once() {
-    let dir = TempDir::new("two");
+    let Some(dir) = TempDir::with_links("two") else {
+        return;
+    };
     dir.write("disk/-work-old/s2.jsonl", &reply("s2", "u2", "Old."));
-    dir.link("disk/-work-old", "logs/-work-old");
-    dir.link("disk/-work-old", "logs/-work-old-again");
+    dir.link_folder("disk/-work-old", "logs/-work-old");
+    dir.link_folder("disk/-work-old", "logs/-work-old-again");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Old."]);
     assert_eq!(logs.stats, files(1));
@@ -138,10 +181,12 @@ fn two_links_to_one_folder_read_it_once() {
 
 #[test]
 fn a_link_to_a_folder_of_the_log_folder_reads_it_once() {
-    let dir = TempDir::new("inside");
+    let Some(dir) = TempDir::with_links("inside") else {
+        return;
+    };
     dir.write("logs/-work-app/s1.jsonl", &reply("s1", "u1", "Here."));
-    dir.link("logs/-work-app", "logs/-work-alias");
-    dir.link("logs/-work-app/s1.jsonl", "logs/-work-other/s1.jsonl");
+    dir.link_folder("logs/-work-app", "logs/-work-alias");
+    dir.link_file("logs/-work-app/s1.jsonl", "logs/-work-other/s1.jsonl");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Here."]);
     assert_eq!(logs.stats, files(1));
@@ -149,10 +194,12 @@ fn a_link_to_a_folder_of_the_log_folder_reads_it_once() {
 
 #[test]
 fn a_link_to_a_folder_above_makes_no_loop() {
-    let dir = TempDir::new("above");
+    let Some(dir) = TempDir::with_links("above") else {
+        return;
+    };
     dir.write("logs/-work-app/s1.jsonl", &reply("s1", "u1", "Here."));
-    dir.link("logs/-work-app", "logs/-work-app/s1/subagents/up");
-    dir.link("logs", "logs/-work-app/root");
+    dir.link_folder("logs/-work-app", "logs/-work-app/s1/subagents/up");
+    dir.link_folder("logs", "logs/-work-app/root");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Here."]);
     assert_eq!(logs.stats, files(1));
@@ -160,12 +207,19 @@ fn a_link_to_a_folder_above_makes_no_loop() {
 
 #[test]
 fn a_link_to_itself_makes_no_loop_and_does_not_open() {
-    let dir = TempDir::new("itself");
+    let Some(dir) = TempDir::with_links("itself") else {
+        return;
+    };
     dir.write("logs/-work-app/s1.jsonl", &reply("s1", "u1", "Here."));
     // A link to the folder that holds it, and a link to itself, which has
     // no target.
-    symlink(".", dir.logs().join("-work-app/here")).unwrap();
-    dir.link("logs/-work-app/me", "logs/-work-app/me");
+    symlink(
+        Path::new("."),
+        &below(&dir.logs(), "-work-app/here"),
+        To::Folder,
+    )
+    .unwrap();
+    dir.link_folder("logs/-work-app/me", "logs/-work-app/me");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Here."]);
     assert_eq!(
@@ -180,10 +234,12 @@ fn a_link_to_itself_makes_no_loop_and_does_not_open() {
 
 #[test]
 fn a_chain_of_two_links_is_read() {
-    let dir = TempDir::new("chain");
+    let Some(dir) = TempDir::with_links("chain") else {
+        return;
+    };
     dir.write("disk/real/s2.jsonl", &reply("s2", "u2", "Old."));
-    dir.link("disk/real", "disk/step");
-    dir.link("disk/step", "logs/-work-old");
+    dir.link_folder("disk/real", "disk/step");
+    dir.link_folder("disk/step", "logs/-work-old");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Old."]);
     assert_eq!(logs.stats, files(1));
@@ -191,7 +247,9 @@ fn a_chain_of_two_links_is_read() {
 
 #[test]
 fn at_most_ten_folders_are_read_below_the_log_folder() {
-    let dir = TempDir::new("deep");
+    let Some(dir) = TempDir::with_links("deep") else {
+        return;
+    };
     let ten = (1..=10)
         .map(|n| format!("d{n}"))
         .collect::<Vec<_>>()
@@ -206,7 +264,7 @@ fn at_most_ten_folders_are_read_below_the_log_folder() {
         &format!("disk/{ten}/c.jsonl"),
         &reply("c", "u3", "Too deep."),
     );
-    dir.link("disk/d1", "logs/d1/d2/e3");
+    dir.link_folder("disk/d1", "logs/d1/d2/e3");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Ten."]);
     assert_eq!(logs.stats, files(1));
@@ -214,13 +272,15 @@ fn at_most_ten_folders_are_read_below_the_log_folder() {
 
 #[test]
 fn the_log_folder_can_be_a_link() {
-    let dir = TempDir::new("root");
+    let Some(dir) = TempDir::with_links("root") else {
+        return;
+    };
     dir.write(
         "disk/projects/-work-app/s1.jsonl",
         &reply("s1", "u1", "Here."),
     );
     let link = dir.0.join("projects");
-    symlink(dir.0.join("disk/projects"), &link).unwrap();
+    symlink(&below(&dir.0, "disk/projects"), &link, To::Folder).unwrap();
     let logs = read(&link, 30, at("2026-12-24T00:00:00Z")).unwrap();
     assert_eq!(texts(&logs), ["Here."]);
     assert_eq!(logs.stats, files(1));
@@ -228,10 +288,12 @@ fn the_log_folder_can_be_a_link() {
 
 #[test]
 fn a_link_with_no_target_is_counted_without_a_warning() {
-    let dir = TempDir::new("missing");
+    let Some(dir) = TempDir::with_links("missing") else {
+        return;
+    };
     dir.write("logs/-work-app/s1.jsonl", &reply("s1", "u1", "Here."));
-    dir.link("disk/gone-one", "logs/-work-one");
-    dir.link("disk/gone-two", "logs/-work-two/s9");
+    dir.link_folder("disk/gone-one", "logs/-work-one");
+    dir.link_folder("disk/gone-two", "logs/-work-two/s9");
     let logs = dir.read();
     assert_eq!(texts(&logs), ["Here."]);
     assert_eq!(
@@ -247,8 +309,10 @@ fn a_link_with_no_target_is_counted_without_a_warning() {
 
 #[test]
 fn a_missing_log_file_behind_a_link_is_a_file_that_cannot_be_read() {
-    let dir = TempDir::new("missing-file");
-    dir.link("disk/gone.jsonl", "logs/-work-app/s2.jsonl");
+    let Some(dir) = TempDir::with_links("missing-file") else {
+        return;
+    };
+    dir.link_file("disk/gone.jsonl", "logs/-work-app/s2.jsonl");
     let logs = dir.read();
     assert_eq!(
         logs.stats,
@@ -262,8 +326,10 @@ fn a_missing_log_file_behind_a_link_is_a_file_that_cannot_be_read() {
 
 #[test]
 fn only_links_with_no_target_find_no_file() {
-    let dir = TempDir::new("only-missing");
-    dir.link("disk/gone", "logs/-work-old");
+    let Some(dir) = TempDir::with_links("only-missing") else {
+        return;
+    };
+    dir.link_folder("disk/gone", "logs/-work-old");
     let logs = dir.read();
     assert_eq!(
         logs.stats,
@@ -274,14 +340,18 @@ fn only_links_with_no_target_find_no_file() {
     );
 }
 
+/// Unix permissions only.
+#[cfg(unix)]
 #[test]
 fn a_linked_folder_that_cannot_be_read_does_not_open() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = TempDir::new("locked");
+    let Some(dir) = TempDir::with_links("locked") else {
+        return;
+    };
     dir.write("disk/-work-old/s2.jsonl", &reply("s2", "u2", "Old."));
-    dir.link("disk/-work-old", "logs/-work-old");
-    let folder = dir.0.join("disk/-work-old");
+    dir.link_folder("disk/-work-old", "logs/-work-old");
+    let folder = below(&dir.0, "disk/-work-old");
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
     let logs = dir.read();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
@@ -303,8 +373,12 @@ fn a_linked_folder_that_cannot_be_read_does_not_open() {
 fn the_result_does_not_depend_on_the_names_of_the_links() {
     // The same files, with the links made in the other order and with
     // other names: the events are the same.
-    let one = TempDir::new("names-one");
-    let two = TempDir::new("names-two");
+    let (Some(one), Some(two)) = (
+        TempDir::with_links("names-one"),
+        TempDir::with_links("names-two"),
+    ) else {
+        return;
+    };
     for (dir, names) in [
         (&one, ["-work-a", "-work-z"]),
         (&two, ["-work-z", "-work-a"]),
@@ -315,14 +389,75 @@ fn the_result_does_not_depend_on_the_names_of_the_links() {
             &reply("s2", "u3", "Sub."),
         );
         for name in names {
-            dir.link("disk/p", &format!("logs/{name}"));
+            dir.link_folder("disk/p", &format!("logs/{name}"));
         }
     }
     assert_eq!(one.read().events, two.read().events);
 }
 
+// A junction is the other folder link of Windows. It needs no permission, so
+// many people use it to move a folder to another disk.
+
+#[cfg(windows)]
+#[test]
+fn a_junction_to_a_project_folder_is_read() {
+    let dir = TempDir::new("junction-project");
+    dir.write("logs/-work-here/s1.jsonl", &reply("s1", "u1", "Here."));
+    dir.write("disk/-work-old/s2.jsonl", &reply("s2", "u2", "Old."));
+    dir.junction("disk/-work-old", "logs/-work-old");
+    let logs = dir.read();
+    assert_eq!(texts(&logs), ["Here.", "Old."]);
+    assert_eq!(logs.stats, files(2));
+    assert!(logs.warnings.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn two_junctions_to_one_folder_read_it_once() {
+    let dir = TempDir::new("junction-two");
+    dir.write("disk/-work-old/s2.jsonl", &reply("s2", "u2", "Old."));
+    dir.junction("disk/-work-old", "logs/-work-old");
+    dir.junction("disk/-work-old", "logs/-work-old-again");
+    let logs = dir.read();
+    assert_eq!(texts(&logs), ["Old."]);
+    assert_eq!(logs.stats, files(1));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_to_a_folder_above_makes_no_loop() {
+    let dir = TempDir::new("junction-above");
+    dir.write("logs/-work-app/s1.jsonl", &reply("s1", "u1", "Here."));
+    dir.junction("logs/-work-app", "logs/-work-app/s1/subagents/up");
+    dir.junction("logs", "logs/-work-app/root");
+    let logs = dir.read();
+    assert_eq!(texts(&logs), ["Here."]);
+    assert_eq!(logs.stats, files(1));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_whose_target_was_deleted_is_counted_without_a_warning() {
+    let dir = TempDir::new("junction-missing");
+    dir.write("logs/-work-app/s1.jsonl", &reply("s1", "u1", "Here."));
+    dir.write("disk/-work-old/s2.jsonl", &reply("s2", "u2", "Old."));
+    dir.junction("disk/-work-old", "logs/-work-old");
+    fs::remove_dir_all(below(&dir.0, "disk/-work-old")).unwrap();
+    let logs = dir.read();
+    assert_eq!(texts(&logs), ["Here."]);
+    assert_eq!(
+        logs.stats,
+        Stats {
+            files: 1,
+            unopened_links: 1,
+            ..Stats::default()
+        }
+    );
+    assert!(logs.warnings.is_empty(), "{:?}", logs.warnings);
+}
+
 fn path(dir: &TempDir, relative: &str) -> PathBuf {
-    dir.0.join(relative)
+    below(&dir.0, relative)
 }
 
 #[test]

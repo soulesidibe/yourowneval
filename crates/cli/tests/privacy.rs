@@ -2,9 +2,13 @@
 //! private place holds its own secret word, so a failure tells which place
 //! leaked.
 
+mod support;
+
 use std::fs;
-use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::process::Command;
+
+use support::{To, below, links_permitted, symlink};
 
 /// Each private place and its secret word.
 const SECRETS: [(&str, &str); 16] = [
@@ -455,19 +459,26 @@ fn error_messages_show_no_private_part() {
 
 /// A link to a log folder that does not open is told without its name and
 /// without its target.
-#[cfg(unix)]
 #[test]
 fn a_link_that_does_not_open_shows_no_name() {
     let home = Home::new("links", Some(RULES));
-    let projects = home.path.join("claude/projects");
-    std::os::unix::fs::symlink(
-        "/work/hyenatarget/-work-zebrafolder",
-        projects.join("-work-hyenalink"),
+    if !links_permitted(&home.path) {
+        return;
+    }
+    let projects = below(&home.path, "claude/projects");
+    // `/work/hyenatarget/-work-zebrafolder`, with the separator of the
+    // system.
+    let root = Path::new(MAIN_SEPARATOR_STR);
+    symlink(
+        &below(root, "work/hyenatarget/-work-zebrafolder"),
+        &projects.join("-work-hyenalink"),
+        To::Folder,
     )
     .unwrap();
-    std::os::unix::fs::symlink(
-        home.path.join("gone/jackaltarget"),
-        projects.join("-work-zebrafolder/jackallink"),
+    symlink(
+        &below(&home.path, "gone/jackaltarget"),
+        &below(&projects, "-work-zebrafolder/jackallink"),
+        To::Folder,
     )
     .unwrap();
     // show and init print the rule texts and the commands on purpose, so

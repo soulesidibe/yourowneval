@@ -1,10 +1,12 @@
 //! Logs behind links, as when old log folders were moved to another disk.
-#![cfg(unix)]
+
+mod support;
 
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+
+use support::{To, below, links_permitted, symlink};
 
 struct FakeHome {
     path: PathBuf,
@@ -21,16 +23,43 @@ impl FakeHome {
         FakeHome { path }
     }
 
+    /// The home, or `None` when this computer does not permit symbolic
+    /// links.
+    fn with_links(name: &str) -> Option<FakeHome> {
+        let home = FakeHome::new(name);
+        links_permitted(&home.path).then_some(home)
+    }
+
     fn write(&self, name: &str, text: &str) {
-        let path = self.path.join(name);
+        let path = below(&self.path, name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
 
+    /// A link to a folder. All the links of these tests are.
     fn link(&self, target: &str, link: &str) {
-        let link = self.path.join(link);
+        let link = below(&self.path, link);
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        symlink(self.path.join(target), link).unwrap();
+        symlink(&below(&self.path, target), &link, To::Folder).unwrap();
+    }
+
+    /// A junction at `link` to `target`. The stable library cannot make
+    /// one, so cmd makes it.
+    #[cfg(windows)]
+    fn junction(&self, target: &str, link: &str) {
+        let link = below(&self.path, link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(below(&self.path, target))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -173,7 +202,9 @@ fn logs_behind_links_give_the_same_output_as_the_same_logs_without_a_link() {
     write_session(&plain, PROJECT, SUBAGENTS);
 
     // The project folder is on another disk, and its subagents on a third.
-    let linked = FakeHome::new("linked");
+    let Some(linked) = FakeHome::with_links("linked") else {
+        return;
+    };
     write_session(&linked, "disk/-work-app", "disk/subs");
     linked.link("disk/-work-app", "claude/projects/-work-app");
     linked.link("disk/subs", "disk/-work-app/s1/subagents");
@@ -189,8 +220,9 @@ const ONE: &str =
 const TWO: &str =
     "2 linked log folders do not open, so their logs are not counted. Is the disk connected?\n";
 
-fn with_links(name: &str, links: usize) -> FakeHome {
-    let home = FakeHome::new(name);
+/// `None` when this computer does not permit symbolic links.
+fn with_links(name: &str, links: usize) -> Option<FakeHome> {
+    let home = FakeHome::with_links(name)?;
     write_session(&home, PROJECT, SUBAGENTS);
     for n in 0..links {
         home.link(
@@ -198,14 +230,16 @@ fn with_links(name: &str, links: usize) -> FakeHome {
             &format!("claude/projects/-work-old-{n}"),
         );
     }
-    home
+    Some(home)
 }
 
 #[test]
 fn a_link_that_does_not_open_is_told_by_each_command() {
-    let plain = with_links("unopened-none", 0);
+    let Some(plain) = with_links("unopened-none", 0) else {
+        return;
+    };
     for (links, line) in [(1, ONE), (2, TWO)] {
-        let home = with_links(&format!("unopened-{links}"), links);
+        let home = with_links(&format!("unopened-{links}"), links).unwrap();
         for args in [
             &["report"][..],
             &["report", "--markdown"],
@@ -242,7 +276,9 @@ fn a_link_that_does_not_open_is_told_by_each_command() {
 #[test]
 fn with_only_links_that_do_not_open_the_report_tells_it_and_not_that_there_is_no_log() {
     for (links, line) in [(1, ONE), (2, TWO)] {
-        let home = FakeHome::new(&format!("only-{links}"));
+        let Some(home) = FakeHome::with_links(&format!("only-{links}")) else {
+            return;
+        };
         for n in 0..links {
             home.link(
                 &format!("other-disk/-work-old-{n}"),
@@ -272,7 +308,9 @@ fn with_only_links_that_do_not_open_the_report_tells_it_and_not_that_there_is_no
 
 #[test]
 fn the_logs_of_a_link_with_logs_option_are_read() {
-    let home = FakeHome::new("logs-option");
+    let Some(home) = FakeHome::with_links("logs-option") else {
+        return;
+    };
     write_session(&home, "disk/-work-app", "disk/subs");
     home.link("disk/-work-app", "elsewhere/-work-app");
     home.link("disk/subs", "disk/-work-app/s1/subagents");
@@ -291,7 +329,9 @@ fn the_logs_of_a_link_with_logs_option_are_read() {
 
 #[test]
 fn the_saved_weeks_keep_their_counts_when_the_disk_is_not_connected() {
-    let home = FakeHome::new("totals");
+    let Some(home) = FakeHome::with_links("totals") else {
+        return;
+    };
     write_session(&home, "disk/-work-app", "disk/subs");
     home.link("disk/-work-app", "claude/projects/-work-app");
     home.link("disk/subs", "disk/-work-app/s1/subagents");
@@ -309,4 +349,19 @@ fn the_saved_weeks_keep_their_counts_when_the_disk_is_not_connected() {
         "{}",
         text(&output.stdout)
     );
+}
+
+/// A junction is the other folder link of Windows. When its target was
+/// deleted, the report tells it as for a symbolic link.
+#[cfg(windows)]
+#[test]
+fn a_junction_that_does_not_open_is_told_as_a_link() {
+    let home = FakeHome::new("junction");
+    write_session(&home, PROJECT, SUBAGENTS);
+    home.write("other-disk/-work-old/s2.jsonl", "");
+    home.junction("other-disk/-work-old", "claude/projects/-work-old");
+    fs::remove_dir_all(below(&home.path, "other-disk/-work-old")).unwrap();
+    let output = home.run(&["report", "--days", "36500"]);
+    assert_eq!(text(&output.stderr), ONE);
+    assert_eq!(output.status.code(), Some(0));
 }

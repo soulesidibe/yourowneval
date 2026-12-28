@@ -141,10 +141,12 @@ fn the_name_of_an_agent_is_not_a_part_of_its_identity() {
     );
 }
 
-#[cfg(unix)]
+#[path = "../../tests/support/mod.rs"]
+mod support;
+
 mod links {
+    use super::support::{To, below, links_permitted, symlink};
     use super::*;
-    use std::os::unix::fs::symlink;
 
     struct TempDir(PathBuf);
 
@@ -157,19 +159,27 @@ mod links {
             TempDir(path)
         }
 
+        /// The folder, or `None` when this computer does not permit
+        /// symbolic links.
+        fn with_links(name: &str) -> Option<TempDir> {
+            let dir = TempDir::new(name);
+            links_permitted(&dir.0).then_some(dir)
+        }
+
         fn write(&self, relative: &str) {
-            let path = self.0.join(relative);
+            let path = below(&self.0, relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "").unwrap();
         }
 
-        fn link(&self, target: &str, link: &str) {
-            let link = self.0.join(link);
+        fn link(&self, target: &str, link: &str, to: To) {
+            let link = below(&self.0, link);
             fs::create_dir_all(link.parent().unwrap()).unwrap();
-            symlink(self.0.join(target), link).unwrap();
+            symlink(&below(&self.0, target), &link, to).unwrap();
         }
 
-        fn found(&self) -> Vec<String> {
+        /// The parts of the path of each file, below the log folder.
+        fn found(&self) -> Vec<Vec<String>> {
             let root = self.0.join("logs");
             let found = find_files(&root).unwrap();
             found
@@ -177,7 +187,10 @@ mod links {
                 .iter()
                 .map(|file| {
                     let relative = file.path.strip_prefix(&root).unwrap();
-                    relative.to_string_lossy().into_owned()
+                    relative
+                        .iter()
+                        .map(|part| part.to_string_lossy().into_owned())
+                        .collect()
                 })
                 .collect()
         }
@@ -191,38 +204,50 @@ mod links {
 
     #[test]
     fn the_path_that_is_not_behind_a_link_is_kept() {
-        let dir = TempDir::new("direct");
+        let Some(dir) = TempDir::with_links("direct") else {
+            return;
+        };
         dir.write("logs/-work-app/s1.jsonl");
         dir.write("logs/-work-app/s1/subagents/agent-a.jsonl");
         // Both links are smaller than the real path.
-        dir.link("logs/-work-app", "logs/-work-a");
-        dir.link("logs/-work-app/s1.jsonl", "logs/-work-0/s1.jsonl");
+        dir.link("logs/-work-app", "logs/-work-a", To::Folder);
+        dir.link("logs/-work-app/s1.jsonl", "logs/-work-0/s1.jsonl", To::File);
         assert_eq!(
             dir.found(),
-            ["-work-app/s1/subagents/agent-a.jsonl", "-work-app/s1.jsonl"]
+            [
+                &["-work-app", "s1", "subagents", "agent-a.jsonl"][..],
+                &["-work-app", "s1.jsonl"],
+            ]
         );
     }
 
     #[test]
     fn with_only_links_the_smallest_path_is_kept() {
-        let dir = TempDir::new("smallest");
+        let Some(dir) = TempDir::with_links("smallest") else {
+            return;
+        };
         dir.write("disk/p/s1.jsonl");
         dir.write("disk/p/s1/subagents/agent-a.jsonl");
-        dir.link("disk/p", "logs/-work-z");
-        dir.link("disk/p", "logs/-work-b");
-        dir.link("disk/p/s1.jsonl", "logs/-work-c/s1.jsonl");
+        dir.link("disk/p", "logs/-work-z", To::Folder);
+        dir.link("disk/p", "logs/-work-b", To::Folder);
+        dir.link("disk/p/s1.jsonl", "logs/-work-c/s1.jsonl", To::File);
         assert_eq!(
             dir.found(),
-            ["-work-b/s1/subagents/agent-a.jsonl", "-work-b/s1.jsonl"]
+            [
+                &["-work-b", "s1", "subagents", "agent-a.jsonl"][..],
+                &["-work-b", "s1.jsonl"],
+            ]
         );
     }
 
     #[test]
     fn a_file_in_a_linked_folder_and_behind_a_smaller_link_keeps_the_smaller() {
-        let dir = TempDir::new("mixed");
+        let Some(dir) = TempDir::with_links("mixed") else {
+            return;
+        };
         dir.write("disk/p/s1.jsonl");
-        dir.link("disk/p", "logs/-work-z");
-        dir.link("disk/p/s1.jsonl", "logs/-work-a/s1.jsonl");
-        assert_eq!(dir.found(), ["-work-a/s1.jsonl"]);
+        dir.link("disk/p", "logs/-work-z", To::Folder);
+        dir.link("disk/p/s1.jsonl", "logs/-work-a/s1.jsonl", To::File);
+        assert_eq!(dir.found(), [["-work-a", "s1.jsonl"]]);
     }
 }
