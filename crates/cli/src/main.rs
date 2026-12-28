@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, SystemTime};
 
 use yourowneval_core::rules::{Check, Rule};
 use yourowneval_core::text::clean;
@@ -319,6 +321,37 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
+/// The line about the links to log folders that do not open. It never names
+/// a link or its target: they hold names of projects.
+pub fn unopened_links(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some(
+            "1 linked log folder does not open, so its logs are not counted. \
+             Is the disk connected?"
+                .to_string(),
+        ),
+        n => Some(format!(
+            "{} linked log folders do not open, so their logs are not counted. \
+             Is the disk connected?",
+            number(n)
+        )),
+    }
+}
+
+/// Tells on the error output what could not be read, as the counts miss it.
+pub fn tell_skipped(logs: &logs::Logs) {
+    if !logs.warnings.is_empty() {
+        eprintln!(
+            "Skipped {} log lines or files that could not be read.",
+            logs.warnings.len()
+        );
+    }
+    if let Some(line) = unopened_links(logs.stats.unopened_links) {
+        eprintln!("{line}");
+    }
+}
+
 /// Reads the logs, with the names of the subagents only when a rule needs
 /// them, as they are in other files.
 pub fn read_logs(
@@ -335,6 +368,55 @@ pub fn read_logs(
     } else {
         logs::read(root, days, now)
     }
+}
+
+/// After this time, a user who sees no output thinks that the tool is blocked.
+const SLOW_READING: Duration = Duration::from_secs(5);
+
+static TOLD_SLOW: AtomicBool = AtomicBool::new(false);
+
+/// Reads the logs, and tells on the error output of a terminal when the
+/// reading takes long, as on a slow disk. It tells it once for the program.
+pub fn reading<T>(read: impl FnOnce() -> T) -> T {
+    let mut err = std::io::stderr();
+    let terminal = err.is_terminal() && !TOLD_SLOW.load(Ordering::Relaxed);
+    let (value, told) = tell_when_slow(SLOW_READING, terminal, &mut err, read);
+    if told {
+        TOLD_SLOW.store(true, Ordering::Relaxed);
+    }
+    value
+}
+
+/// Runs `read` and writes one line to `out` when it is not finished after
+/// `wait`. It returns as soon as `read` ends, and tells if it wrote the line.
+pub fn tell_when_slow<T>(
+    wait: Duration,
+    terminal: bool,
+    out: &mut (dyn Write + Send),
+    read: impl FnOnce() -> T,
+) -> (T, bool) {
+    if !terminal {
+        return (read(), false);
+    }
+    let (done, finished) = mpsc::channel::<()>();
+    // The sender moves into the scope, so that a panic in `read` drops it
+    // and the waiting thread ends at once.
+    std::thread::scope(move |scope| {
+        let teller = scope.spawn(move || {
+            if finished.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
+                return false;
+            }
+            let _ = writeln!(
+                out,
+                "Reading the logs. This can take some minutes on a slow disk."
+            );
+            let _ = out.flush();
+            true
+        });
+        let value = read();
+        drop(done);
+        (value, teller.join().unwrap_or(false))
+    })
 }
 
 #[cfg(test)]

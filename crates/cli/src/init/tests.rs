@@ -798,12 +798,77 @@ fn a_refused_text_is_not_counted_in_the_invitation() {
     let out = folder.init(&[MORE], &[], Mode::Ask, "");
     assert!(
         out.ends_with(
-            "\n1 rule is not checked yet. Your Claude can try to write a check for it.\n\
+            "\n2 rules are not checked yet. You refused a check for 1 of them.\n\
+             Your Claude can try to write a check for the other one.\n\
              Paste this in Claude Code. It uses some of your Claude limit, once:\n\n  \
              Run \"yourowneval prompt\" and do what it says.\n"
         ),
         "{out}"
     );
+}
+
+/// A `rules.toml` with `count` rules that are not checked, and a refused
+/// check for the first `refused` of them.
+fn with_refused(count: usize, refused: usize) -> RulesFile {
+    let mut toml = String::new();
+    for n in 1..=count {
+        toml.push_str(&format!(
+            "[[judgment]]\ntext = \"Keep rule {n} short.\"\n\n"
+        ));
+    }
+    for n in 1..=refused {
+        toml.push_str(&format!(
+            "[[declined]]\ntext = \"Keep rule {n} short.\"\n\n"
+        ));
+    }
+    let folder = Folder::new(&format!("refused-{count}-{refused}"), &toml, None);
+    let file = rules::read(&folder.0).unwrap();
+    assert_eq!(file.unchecked().len(), count);
+    file
+}
+
+#[test]
+fn the_invitation_says_how_many_checks_were_refused() {
+    const PASTE: &str = "Paste this in Claude Code. It uses some of your Claude limit, once:\n\n  \
+                         Run \"yourowneval prompt\" and do what it says.\n";
+    // No refused check: the text of before.
+    assert_eq!(
+        paste(&with_refused(52, 0), false),
+        format!(
+            "\n52 rules are not checked yet. Your Claude can write checks for some of them.\n{PASTE}"
+        )
+    );
+    assert_eq!(
+        paste(&with_refused(1, 0), false),
+        format!(
+            "\n1 rule is not checked yet. Your Claude can try to write a check for it.\n{PASTE}"
+        )
+    );
+    // The first number is the number of rules not checked yet in `rules`.
+    assert_eq!(
+        paste(&with_refused(52, 1), false),
+        format!(
+            "\n52 rules are not checked yet. You refused a check for 1 of them.\n\
+             Your Claude can write checks for some of the others.\n{PASTE}"
+        )
+    );
+    assert_eq!(
+        paste(&with_refused(52, 3), false),
+        format!(
+            "\n52 rules are not checked yet. You refused a check for 3 of them.\n\
+             Your Claude can write checks for some of the others.\n{PASTE}"
+        )
+    );
+    assert_eq!(
+        paste(&with_refused(4, 3), false),
+        format!(
+            "\n4 rules are not checked yet. You refused a check for 3 of them.\n\
+             Your Claude can try to write a check for the other one.\n{PASTE}"
+        )
+    );
+    // Only refused checks: no invitation.
+    assert_eq!(paste(&with_refused(3, 3), false), "");
+    assert_eq!(paste(&with_refused(0, 0), false), "");
 }
 
 #[test]

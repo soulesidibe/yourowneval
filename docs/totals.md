@@ -106,6 +106,7 @@ Each report reads the logs that are still there, so a week can be read
 again with fewer logs. For each entry, the count with more checks is kept,
 with its own breaks. The two counts are never added. So a second run adds
 nothing, and a week keeps its full count when some of its logs are deleted.
+Logs on a disk that is not connected, behind a link, are like deleted logs.
 
 ## When a rule changes
 

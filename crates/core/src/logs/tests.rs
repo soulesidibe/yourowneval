@@ -140,3 +140,89 @@ fn the_name_of_an_agent_is_not_a_part_of_its_identity() {
         }
     );
 }
+
+#[cfg(unix)]
+mod links {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> TempDir {
+            let path = std::env::temp_dir()
+                .join(format!("yourowneval-find-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(path.join("logs")).unwrap();
+            TempDir(path)
+        }
+
+        fn write(&self, relative: &str) {
+            let path = self.0.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+
+        fn link(&self, target: &str, link: &str) {
+            let link = self.0.join(link);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(self.0.join(target), link).unwrap();
+        }
+
+        fn found(&self) -> Vec<String> {
+            let root = self.0.join("logs");
+            let found = find_files(&root).unwrap();
+            found
+                .files
+                .iter()
+                .map(|file| {
+                    let relative = file.path.strip_prefix(&root).unwrap();
+                    relative.to_string_lossy().into_owned()
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_path_that_is_not_behind_a_link_is_kept() {
+        let dir = TempDir::new("direct");
+        dir.write("logs/-work-app/s1.jsonl");
+        dir.write("logs/-work-app/s1/subagents/agent-a.jsonl");
+        // Both links are smaller than the real path.
+        dir.link("logs/-work-app", "logs/-work-a");
+        dir.link("logs/-work-app/s1.jsonl", "logs/-work-0/s1.jsonl");
+        assert_eq!(
+            dir.found(),
+            ["-work-app/s1/subagents/agent-a.jsonl", "-work-app/s1.jsonl"]
+        );
+    }
+
+    #[test]
+    fn with_only_links_the_smallest_path_is_kept() {
+        let dir = TempDir::new("smallest");
+        dir.write("disk/p/s1.jsonl");
+        dir.write("disk/p/s1/subagents/agent-a.jsonl");
+        dir.link("disk/p", "logs/-work-z");
+        dir.link("disk/p", "logs/-work-b");
+        dir.link("disk/p/s1.jsonl", "logs/-work-c/s1.jsonl");
+        assert_eq!(
+            dir.found(),
+            ["-work-b/s1/subagents/agent-a.jsonl", "-work-b/s1.jsonl"]
+        );
+    }
+
+    #[test]
+    fn a_file_in_a_linked_folder_and_behind_a_smaller_link_keeps_the_smaller() {
+        let dir = TempDir::new("mixed");
+        dir.write("disk/p/s1.jsonl");
+        dir.link("disk/p", "logs/-work-z");
+        dir.link("disk/p/s1.jsonl", "logs/-work-a/s1.jsonl");
+        assert_eq!(dir.found(), ["-work-a/s1.jsonl"]);
+    }
+}

@@ -237,6 +237,7 @@ Last 36,500 days, 1 session
 
 BROKEN                                           main agent     subagents
   1  Never use npx                               1 of 2         1 of 1
+       Same check as rule 4
        claude-opus-5-5                           1 of 2         no check
        claude-sonnet-5-6                         no check       1 of 1
        A Claude Code hook can block this.
@@ -350,7 +351,7 @@ fn report_as_json() {
     assert_eq!(
         value["skipped"],
         serde_json::json!({"damaged_lines": 0, "unknown_format": 0,
-            "message_not_readable": 0, "unreadable_files": 0})
+            "message_not_readable": 0, "unreadable_files": 0, "unopened_links": 0})
     );
     // Each rule of rules.toml, also the two that check the same thing.
     let ids: Vec<&str> = value["rules"]

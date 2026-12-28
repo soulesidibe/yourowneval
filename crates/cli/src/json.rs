@@ -64,6 +64,7 @@ struct Skipped {
     unknown_format: usize,
     message_not_readable: usize,
     unreadable_files: usize,
+    unopened_links: usize,
 }
 
 /// One JSON object on one line. `results` has one result for each rule.
@@ -107,6 +108,7 @@ pub fn render(results: &[RuleResult], input: &Input, with_text: bool) -> Result<
                 .map(|counts| counts.message_not_readable)
                 .sum(),
             unreadable_files: input.stats.unreadable,
+            unopened_links: input.stats.unopened_links,
         },
     };
     let mut bytes = Vec::new();

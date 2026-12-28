@@ -14,7 +14,7 @@ use yourowneval_core::totals::{self, AgentKind, RuleTotals, Saved};
 
 use crate::Style;
 use crate::layout::{digits, fit, rule_number};
-use crate::report::{Cell, LABEL, Label, counts_sentence, row, sections, title};
+use crate::report::{Cell, LABEL, Label, counts_sentence, row, same_check, sections, title};
 
 /// A model needs this many weeks with enough checks before a comparison.
 const WEEKS: usize = 5;
@@ -61,11 +61,19 @@ pub fn run(days: u32, root: &Path, tool_home: &Path, style: Style) -> Result<Str
         Err(error) => return Err(error.to_string()),
     };
     // The saved weeks are shown also when Claude Code deleted all its logs.
-    let events = match crate::read_logs(root, days, SystemTime::now(), &file.rules) {
-        Ok(logs) => logs.events,
-        Err(logs::Error::MissingFolder) => Vec::new(),
-        Err(error) => return Err(error.to_string()),
-    };
+    let events =
+        match crate::reading(|| crate::read_logs(root, days, SystemTime::now(), &file.rules)) {
+            Ok(logs) => {
+                // The saved weeks keep their higher counts, so only the weeks of
+                // the logs that are read miss these logs.
+                if let Some(line) = crate::unopened_links(logs.stats.unopened_links) {
+                    eprintln!("{line}");
+                }
+                logs.events
+            }
+            Err(logs::Error::MissingFolder) => Vec::new(),
+            Err(error) => return Err(error.to_string()),
+        };
     let saved = totals::save(
         tool_home,
         &check(&file.rules, &events, paths::home_folder().as_deref()),
@@ -133,6 +141,16 @@ pub fn render(rules: &[Rule], totals: &BTreeMap<String, RuleTotals>, style: Styl
                 [entry.main, entry.subagents],
                 style,
             ));
+            // Each rule has its own line here, so each names the others.
+            let same: Vec<usize> = rules
+                .iter()
+                .enumerate()
+                .filter(|(i, rule)| i + 1 != entry.number && rule.check.same_as(&entry.rule.check))
+                .map(|(i, _)| i + 1)
+                .collect();
+            if let Some(sentence) = same_check(&same) {
+                out.push_str(&format!("{indent}{}\n", style.dim(&sentence)));
+            }
             for (name, model) in &entry.models {
                 // The weeks that count, so that a reader sees why more are
                 // needed.

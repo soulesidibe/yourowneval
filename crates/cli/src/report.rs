@@ -56,8 +56,24 @@ pub fn run(
     // missing file is told after the logs, with the number of sessions.
     let file = rules::read(tool_home);
     let used: &[Rule] = file.as_ref().map_or(&[], |file| &file.rules);
-    let logs = match crate::read_logs(root, days, now, used) {
+    let read = || crate::read_logs(root, days, now, used);
+    // A tool that reads the Markdown or the JSON wants no other line.
+    let read = if format == Format::Text {
+        crate::reading(read)
+    } else {
+        read()
+    };
+    let logs = match read {
         Ok(logs) if logs.stats.files > 0 => logs,
+        // All the logs are behind links that do not open: the logs exist,
+        // so the line about the links replaces the one about no log.
+        Ok(logs) if logs.stats.unopened_links > 0 => {
+            let line = crate::unopened_links(logs.stats.unopened_links).unwrap_or_default();
+            return match format {
+                Format::Text => Ok(line + "\n"),
+                _ => Err(line),
+            };
+        }
         // A tool that reads the Markdown or the JSON expects a report, so
         // no report is an error there.
         Ok(_) | Err(logs::Error::MissingFolder) if format == Format::Text => {
@@ -67,11 +83,8 @@ pub fn run(
         Err(error) => return Err(error.to_string()),
     };
     // The JSON tells the skipped lines in its own fields.
-    if !logs.warnings.is_empty() && format != Format::Json {
-        eprintln!(
-            "Skipped {} log lines or files that could not be read.",
-            logs.warnings.len()
-        );
+    if format != Format::Json {
+        crate::tell_skipped(&logs);
     }
     let sessions = sessions(&logs.events);
     let file = match file {
@@ -180,7 +193,15 @@ pub fn number_of(rules: &[Rule], id: &str) -> usize {
 fn lines(results: &[RuleResult], rules: &[Rule]) -> Vec<Line> {
     results
         .iter()
-        .map(|result| Line::new(result, number_of(rules, &result.rule.id)))
+        .map(|result| {
+            let mut line = Line::new(result, number_of(rules, &result.rule.id));
+            line.merged = result
+                .merged
+                .iter()
+                .map(|rule| number_of(rules, &rule.id))
+                .collect();
+            line
+        })
         .collect()
 }
 
@@ -226,6 +247,8 @@ pub struct Line {
     pub subagents: Cell,
     /// Each model, with the main agent and the subagents, sorted by name.
     pub models: Vec<(String, Cell, Cell)>,
+    /// The numbers of the other rules with the same check.
+    pub merged: Vec<usize>,
     /// The texts of the rules in the rule files, none for a common check.
     pub texts: Vec<String>,
 }
@@ -286,6 +309,7 @@ impl Line {
             ),
             main,
             subagents,
+            merged: Vec::new(),
             // One model says nothing more than the line of the rule.
             models: if models.len() > 1 { models } else { Vec::new() },
             texts: std::iter::once(result.rule)
@@ -489,6 +513,9 @@ pub fn render(lines: &[Line], judgment: usize, days: u32, style: Style) -> Strin
                 style,
             ));
             let indent = " ".repeat(digits + 6);
+            if let Some(sentence) = same_check(&line.merged) {
+                out.push_str(&format!("{indent}{}\n", style.dim(&sentence)));
+            }
             for (model, main, sub) in &line.models {
                 out.push_str(&row(
                     &indent,
@@ -554,6 +581,22 @@ pub fn render(lines: &[Line], judgment: usize, days: u32, style: Style) -> Strin
     }
     out.push_str(&next(&steps, style));
     out
+}
+
+/// The sentence under a line that holds several rules with the same check,
+/// with the numbers of the other rules.
+pub fn same_check(numbers: &[usize]) -> Option<String> {
+    let join = |numbers: &[usize]| {
+        let texts: Vec<String> = numbers.iter().map(|n| n.to_string()).collect();
+        texts.join(", ")
+    };
+    let list = match numbers {
+        [] => return None,
+        [one] => return Some(format!("Same check as rule {one}")),
+        [first @ .., last] if numbers.len() <= 5 => format!("{} and {last}", join(first)),
+        _ => format!("{} and {} more", join(&numbers[..4]), numbers.len() - 4),
+    };
+    Some(format!("Same check as rules {list}"))
 }
 
 /// The sentence that explains the counts, with the counts of the first

@@ -21,6 +21,7 @@ fn line(number: usize, label: &str, id: &str, main: Cell, subagents: Cell) -> Li
         hook: false,
         main,
         subagents,
+        merged: Vec::new(),
         models: Vec::new(),
         texts: Vec::new(),
     }
@@ -492,4 +493,88 @@ fn a_label_with_a_bar_or_a_new_line_keeps_the_table() {
             assert!(rows[2].contains("| a \\| b c \\\\ |"), "{text}");
         }
     }
+}
+
+#[test]
+fn the_sentence_names_the_rules_with_the_same_check() {
+    assert_eq!(same_check(&[]), None);
+    assert_eq!(same_check(&[3]).as_deref(), Some("Same check as rule 3"));
+    assert_eq!(
+        same_check(&[3, 6, 9]).as_deref(),
+        Some("Same check as rules 3, 6 and 9")
+    );
+    assert_eq!(
+        same_check(&[3, 4, 5, 6, 7]).as_deref(),
+        Some("Same check as rules 3, 4, 5, 6 and 7")
+    );
+    assert_eq!(
+        same_check(&[3, 4, 5, 6, 7, 8, 9]).as_deref(),
+        Some("Same check as rules 3, 4, 5, 6 and 3 more")
+    );
+}
+
+/// A broken rule with a hook and two models, that shares its check with
+/// the rules of `merged`.
+fn merged(merged: &[usize]) -> Vec<Line> {
+    let mut dash = line(2, "No em dashes in replies", "a", cell(5, 400), cell(0, 0));
+    dash.hook = true;
+    dash.merged = merged.to_vec();
+    dash.models = vec![
+        ("claude-opus-5-5".to_string(), cell(5, 400), cell(0, 0)),
+        ("claude-sonnet-5-6".to_string(), cell(0, 0), cell(0, 0)),
+    ];
+    vec![dash]
+}
+
+#[test]
+fn a_line_tells_the_rules_with_the_same_check_before_the_models() {
+    // Two rules, four rules and eight rules with the same check.
+    for (numbers, sentence) in [
+        (&[3][..], "Same check as rule 3"),
+        (&[3, 6, 9], "Same check as rules 3, 6 and 9"),
+        (
+            &[3, 4, 5, 6, 7, 8, 9],
+            "Same check as rules 3, 4, 5, 6 and 3 more",
+        ),
+    ] {
+        let text = render(&merged(numbers), 0, 30, PLAIN);
+        let expected = format!(
+            "\
+BROKEN                                           main agent     subagents
+  2  No em dashes in replies                     5 of 400       no check
+       {sentence}
+       claude-opus-5-5                           5 of 400       no check
+       claude-sonnet-5-6                         no check       no check
+       A Claude Code hook can block this.
+"
+        );
+        assert!(text.starts_with(&expected), "{text}");
+        for row in text.lines() {
+            assert!(width(row) <= 80, "{row}");
+        }
+
+        let color = render(&merged(numbers), 0, 30, COLOR);
+        assert!(
+            color.contains(&format!("\n       \u{1b}[2m{sentence}\u{1b}[0m\n")),
+            "{color}"
+        );
+        assert_eq!(strip(&color), text);
+        for row in color.lines() {
+            assert!(width(&strip(row)) <= 80, "{row}");
+        }
+    }
+    // With many digits, the line still fits in 80 columns.
+    let mut lines = merged(&[1_196, 1_197, 1_198, 1_199, 1_200, 1_201]);
+    lines[0].number = 1_195;
+    let text = render(&lines, 0, 30, PLAIN);
+    assert!(
+        text.contains("\n          Same check as rules 1196, 1197, 1198, 1199 and 2 more\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_markdown_does_not_tell_the_rules_with_the_same_check() {
+    let lines = merged(&[3]);
+    assert!(!markdown(&lines, 0, 30, 1, false).contains("Same check"));
 }

@@ -9,7 +9,7 @@ given when no log was found or when `rules.toml` does not exist.
 {"schema":1,"tool_version":"0.1.0","generated_at":"2026-12-26T10:00:00Z","window_days":30,"sessions":212,
  "rules":[{"id":"no-npx","label":"Never use npx","type":"forbidden_command","from_rule_file":true,
    "counts":[{"model":"claude-opus-5-5","agent":"main","checks":120,"breaks":9,"sessions":40,"broken_sessions":6}]}],
- "judgment_rules":8,"skipped":{"damaged_lines":0,"unknown_format":0,"message_not_readable":0,"unreadable_files":0}}
+ "judgment_rules":8,"skipped":{"damaged_lines":0,"unknown_format":0,"message_not_readable":0,"unreadable_files":0,"unopened_links":0}}
 ```
 
 The report holds counts, ids, labels and model names. It never holds a
@@ -75,3 +75,4 @@ the content of a `Write` is a break: Claude wrote it.
 | `unknown_format` | number | Log records of a known type in a shape that this version cannot read. |
 | `message_not_readable` | number | Commits whose message cannot be read without running the shell, such as `git commit -F file` with a file that the call did not write. They are not checks. A commit counts once for each `commit_message` rule that was loaded. |
 | `unreadable_files` | number | Log files or folders that could not be read, or could be read only in part. |
+| `unopened_links` | number | Links to log folders that do not open, because their target is missing or cannot be read, such as a folder on a disk that is not connected. Their logs are not counted. |

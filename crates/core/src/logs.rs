@@ -6,6 +6,9 @@
 //! - `<root>/<project>/<session>.jsonl` is a main session.
 //!   `<root>/<project>/<session>/subagents/**/agent-<id>.jsonl` is a
 //!   subagent, sometimes in a deeper folder under `subagents/`.
+//! - Claude Code follows the links of its log folder, for example to old log
+//!   folders that were moved to another disk. So does this module, with each
+//!   real file read once.
 //! - Project folder names come from private paths. No message of this module
 //!   holds a path or a part of a line: a file is named by a short hash.
 //! - Each line is one JSON object with a `type`. There are more than 80
@@ -36,7 +39,7 @@
 //!   A rule file loaded later from a subfolder is an attachment of type
 //!   `nested_memory`, with the file in `attachment.content`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
@@ -66,6 +69,9 @@ pub struct Stats {
     /// Records of a known type with a shape that this version cannot read.
     pub unknown_format: usize,
     pub unreadable: usize,
+    /// Links whose target is missing or cannot be read, such as a folder on
+    /// a disk that is not connected.
+    pub unopened_links: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -436,8 +442,10 @@ impl std::error::Error for Error {}
 
 /// Reads every `.jsonl` file under `root` and keeps the records of the last
 /// `days` days before `now`. The time of each record decides, not the date
-/// of its file. Rule records of any age are kept for the sessions that have
-/// an event in the period.
+/// of its file, but a session whose files all changed more than 2 days
+/// before the period is not read: it can have no record in the period. Rule
+/// records of any age are kept for the sessions that have an event in the
+/// period.
 pub fn read(root: &Path, days: u32, now: SystemTime) -> Result<Logs, Error> {
     read_logs(root, days, now, false)
 }
@@ -461,21 +469,21 @@ fn read_logs(root: &Path, days: u32, now: SystemTime, agent_types: bool) -> Resu
         Ok(meta) if !meta.is_dir() => return Err(Error::NotAFolder),
         Ok(_) => {}
     }
-    let mut files = Vec::new();
-    let mut warnings = Vec::new();
-    let entries = fs::read_dir(root).map_err(|error| Error::UnreadableFolder(error.kind()))?;
-    find_files(entries, &mut files, &mut warnings);
-    // Sorted, so the copy of a record that is kept does not depend on the
-    // order of the folder entries or of the threads.
-    files.sort();
-
-    let results = read_in_parallel(root, &files, since, agent_types);
-
+    let Found {
+        files,
+        mut warnings,
+        unopened_links,
+    } = find_files(root)?;
     let mut stats = Stats {
         files: files.len(),
         unreadable: warnings.len(),
+        unopened_links,
         ..Stats::default()
     };
+    let files = changed_sessions(root, files, since);
+
+    let results = read_in_parallel(root, &files, since, agent_types);
+
     // A session in two project folders has each record in two files, and the
     // agent file can be beside only one of them. So a copy with no name takes
     // the name of another copy. The smallest name wins, so the result does
@@ -546,27 +554,210 @@ fn read_logs(root: &Path, days: u32, now: SystemTime, agent_types: bool) -> Resu
     })
 }
 
-fn find_files(entries: fs::ReadDir, files: &mut Vec<PathBuf>, warnings: &mut Vec<Warning>) {
-    for entry in entries {
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        // The type of the entry itself, so a link to a folder cannot make a
-        // loop.
-        let Ok(kind) = entry.file_type() else {
+/// The folders below the log folder that are read at most. The logs are at
+/// most 6 folders deep, and a link to a very large folder stops here.
+const MAX_DEPTH: usize = 10;
+
+/// A session is read when one of its files changed less than this before
+/// the period, so that a clock that is a bit wrong loses nothing.
+const MARGIN: i64 = 2 * DAY;
+
+#[derive(Debug)]
+struct LogFile {
+    /// The path below the log folder, with its links, as Claude Code wrote
+    /// the place of the file there.
+    path: PathBuf,
+    /// The last change, when it can be read.
+    modified: Option<SystemTime>,
+}
+
+#[derive(Debug, Default)]
+struct Found {
+    /// Each real file once, sorted by path.
+    files: Vec<LogFile>,
+    warnings: Vec<Warning>,
+    unopened_links: usize,
+}
+
+/// A folder to read. The folders that are not behind a link come first,
+/// then the smallest path, so that the path kept for a real folder does not
+/// depend on the order of the entries. A folder is always read after the
+/// folder that holds it, which has a smaller path.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Folder {
+    behind_link: bool,
+    path: PathBuf,
+    real: PathBuf,
+    depth: usize,
+    /// The entry itself is a link.
+    link: bool,
+}
+
+fn is_log(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "jsonl")
+}
+
+fn unreadable(path: &Path) -> Warning {
+    Warning {
+        path: PathId::of(path),
+        line: None,
+        kind: WarningKind::Unreadable,
+    }
+}
+
+/// Finds the `.jsonl` files under `root`, through the links. Each real
+/// folder is read once, so a link to a folder above makes no loop.
+fn find_files(root: &Path) -> Result<Found, Error> {
+    let mut found = Found::default();
+    let mut queue = BTreeSet::new();
+    queue.insert(Folder {
+        behind_link: false,
+        path: root.to_path_buf(),
+        real: fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+        depth: 0,
+        link: false,
+    });
+    let mut read_folders = HashSet::new();
+    // For each real file: behind a link or not, its path, and its last
+    // change. The smallest wins, as for the folders.
+    let mut files: HashMap<PathBuf, (bool, PathBuf, Option<SystemTime>)> = HashMap::new();
+    while let Some(folder) = queue.pop_first() {
+        if !read_folders.insert(folder.real.clone()) {
             continue;
-        };
-        if kind.is_dir() {
-            match fs::read_dir(&path) {
-                Ok(entries) => find_files(entries, files, warnings),
-                Err(_) => warnings.push(Warning {
-                    path: PathId::of(&path),
-                    line: None,
-                    kind: WarningKind::Unreadable,
-                }),
-            }
-        } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
-            files.push(path);
         }
+        let entries = match fs::read_dir(&folder.path) {
+            Ok(entries) => entries,
+            Err(error) if folder.depth == 0 => return Err(Error::UnreadableFolder(error.kind())),
+            Err(_) if folder.link => {
+                found.unopened_links += 1;
+                continue;
+            }
+            Err(_) => {
+                found.warnings.push(unreadable(&folder.path));
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            let link = kind.is_symlink();
+            let behind_link = folder.behind_link || link;
+            let depth = folder.depth + 1;
+            // The type of the target, for a link.
+            let target = if link {
+                match fs::metadata(&path) {
+                    Ok(meta) => Some(meta),
+                    // A missing target has no type: only its name tells a file.
+                    Err(_) if is_log(&path) => {
+                        found.warnings.push(unreadable(&path));
+                        continue;
+                    }
+                    Err(_) => {
+                        if depth <= MAX_DEPTH {
+                            found.unopened_links += 1;
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            let (is_dir, is_file) = match &target {
+                Some(meta) => (meta.is_dir(), meta.is_file()),
+                None => (kind.is_dir(), kind.is_file()),
+            };
+            let real = if link {
+                fs::canonicalize(&path)
+            } else {
+                Ok(folder.real.join(entry.file_name()))
+            };
+            if is_dir {
+                if depth > MAX_DEPTH {
+                    continue;
+                }
+                match real {
+                    Ok(real) => {
+                        queue.insert(Folder {
+                            behind_link,
+                            path,
+                            real,
+                            depth,
+                            link,
+                        });
+                    }
+                    Err(_) => found.unopened_links += 1,
+                }
+            } else if is_file && is_log(&path) {
+                let Ok(real) = real else {
+                    found.warnings.push(unreadable(&path));
+                    continue;
+                };
+                let meta = match target {
+                    Some(meta) => Ok(meta),
+                    None => entry.metadata(),
+                };
+                let modified = meta.and_then(|meta| meta.modified()).ok();
+                let candidate = (behind_link, path, modified);
+                match files.get_mut(&real) {
+                    Some(kept) if (candidate.0, &candidate.1) < (kept.0, &kept.1) => {
+                        *kept = candidate
+                    }
+                    Some(_) => {}
+                    None => {
+                        files.insert(real, candidate);
+                    }
+                }
+            }
+        }
+    }
+    found.files = files
+        .into_values()
+        .map(|(_, path, modified)| LogFile { path, modified })
+        .collect();
+    // Sorted, so the copy of a record that is kept does not depend on the
+    // order of the folder entries or of the threads.
+    found.files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(found)
+}
+
+/// The files of the sessions with a file that changed near or in the
+/// period. A session can have an old file with the rules that it loaded and
+/// a recent file with its events, so one old file is not enough to leave a
+/// session out.
+fn changed_sessions(root: &Path, files: Vec<LogFile>, since: Timestamp) -> Vec<PathBuf> {
+    let limit = since.0.saturating_sub(MARGIN);
+    let recent = |file: &LogFile| {
+        // A date that cannot be read could be recent.
+        file.modified
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .and_then(|since_epoch| i64::try_from(since_epoch.as_millis()).ok())
+            .is_none_or(|millis| millis >= limit)
+    };
+    let changed: HashSet<PathBuf> = files
+        .iter()
+        .filter(|file| recent(file))
+        .map(|file| session_of(root, &file.path))
+        .collect();
+    files
+        .into_iter()
+        .filter(|file| changed.contains(&session_of(root, &file.path)))
+        .map(|file| file.path)
+        .collect()
+}
+
+/// The session of a file: `<session>` for `<project>/<session>.jsonl` and
+/// for each file below `<project>/<session>/`, in any project folder.
+/// Another file is its own session.
+fn session_of(root: &Path, path: &Path) -> PathBuf {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    let parts: Vec<_> = relative.components().collect();
+    match parts.as_slice() {
+        [_, file] => Path::new(file.as_os_str()).with_extension(""),
+        [_, session, _, ..] => PathBuf::from(session.as_os_str()),
+        _ => relative.to_path_buf(),
     }
 }
 

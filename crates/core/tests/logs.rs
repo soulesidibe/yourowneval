@@ -113,6 +113,7 @@ fn counts_files_damaged_lines_and_unknown_formats() {
             damaged_lines: 1,
             unknown_format: 1,
             unreadable: 0,
+            unopened_links: 0,
         }
     );
     let warnings: Vec<_> = logs.warnings.iter().map(|w| (w.kind, w.line)).collect();

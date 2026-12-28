@@ -63,6 +63,7 @@ fn sample(with_text: bool) -> String {
         damaged_lines: 2,
         unknown_format: 1,
         unreadable: 4,
+        unopened_links: 5,
     };
     let now = UNIX_EPOCH + Duration::from_secs(1_798_000_000);
     let input = Input {
@@ -90,7 +91,7 @@ fn one_json_object_on_one_line() {
                 r#"{{"id":"no-wip","label":"No WIP commits","type":"commit_message","from_rule_file":false,"counts":["#,
                 r#"{{"model":"claude-sonnet-5-6","agent":"main","checks":4,"breaks":0,"sessions":2,"broken_sessions":0}}]}}],"#,
                 r#""judgment_rules":8,"#,
-                r#""skipped":{{"damaged_lines":2,"unknown_format":1,"message_not_readable":3,"unreadable_files":4}}}}"#,
+                r#""skipped":{{"damaged_lines":2,"unknown_format":1,"message_not_readable":3,"unreadable_files":4,"unopened_links":5}}}}"#,
                 "\n"
             ),
             env!("CARGO_PKG_VERSION")

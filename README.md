@@ -197,6 +197,8 @@ It reads:
 
 - the Claude Code logs in `~/.claude/projects`, or in the `projects` folder
   of `CLAUDE_CONFIG_DIR` when it is set, or in the folder of `--logs`;
+- the logs behind each link in this folder, also when the link goes to a
+  folder on another disk;
 - your user rule file, `~/.claude/CLAUDE.md`. The rule files of your projects
   are read from the logs, where Claude Code wrote them;
 - the field `agentType` of each `agent-x.meta.json` beside the log of a

@@ -194,6 +194,7 @@ Last 36,500 days, 1 session
 
 BROKEN                                           main agent     subagents
   1  Never use npx                               1 of 2         1 of 1
+       Same check as rule 4
        claude-opus-5-5                           1 of 2         no check
        claude-sonnet-5-6                         no check       1 of 1
        A Claude Code hook can block this.
@@ -218,11 +219,13 @@ All saved weeks: 2026-W49
 
 BROKEN                                           main agent     subagents
   1  Never use npx                               1 of 2         1 of 1
+       Same check as rule 4
        claude-opus-5-5 (0 of 1 week counts)      1 of 2         no check
        claude-sonnet-5-6 (0 of 1 week counts)    no check       1 of 1
        Needs 5 more weeks on claude-opus-5-5 before a comparison.
        Needs 5 more weeks on claude-sonnet-5-6 before a comparison.
   4  Do not run npx                              1 of 2         1 of 1
+       Same check as rule 1
        claude-opus-5-5 (0 of 1 week counts)      1 of 2         no check
        claude-sonnet-5-6 (0 of 1 week counts)    no check       1 of 1
        Needs 5 more weeks on claude-opus-5-5 before a comparison.

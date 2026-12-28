@@ -68,13 +68,9 @@ pub fn run(
         Target::Unchecked(n, text) => return Ok(unchecked(n, text, style)),
     };
     let rules = &file.rules;
-    let logs = crate::read_logs(root, days, SystemTime::now(), rules).map_err(|e| e.to_string())?;
-    if !logs.warnings.is_empty() {
-        eprintln!(
-            "Skipped {} log lines or files that could not be read.",
-            logs.warnings.len()
-        );
-    }
+    let logs = crate::reading(|| crate::read_logs(root, days, SystemTime::now(), rules))
+        .map_err(|e| e.to_string())?;
+    crate::tell_skipped(&logs);
     let results = check_merged(rules, &logs.events, paths::home_folder().as_deref());
     let result = results
         .iter()

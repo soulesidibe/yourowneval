@@ -42,8 +42,14 @@ pub fn run(yes: bool, logs: Option<PathBuf>, style: Style) -> Result<(), String>
         Some(root) => root,
         None => paths::log_root().map_err(|e| e.to_string())?,
     };
-    let events = match logs::read(&root, DAYS, SystemTime::now()) {
-        Ok(read) => read.events,
+    let events = match crate::reading(|| logs::read(&root, DAYS, SystemTime::now())) {
+        Ok(read) => {
+            // The counts of the suggestions miss the logs behind them too.
+            if let Some(line) = crate::unopened_links(read.stats.unopened_links) {
+                eprintln!("{line}");
+            }
+            read.events
+        }
         Err(logs::Error::MissingFolder) => Vec::new(),
         Err(error) => return Err(error.to_string()),
     };
@@ -70,7 +76,9 @@ pub fn run(yes: bool, logs: Option<PathBuf>, style: Style) -> Result<(), String>
         .any(|s| s.kind == suggest::AGENT_FILES);
     let mut events = events;
     if agents {
-        if let Ok(read) = logs::read_with_agent_types(&root, DAYS, SystemTime::now()) {
+        if let Ok(read) =
+            crate::reading(|| logs::read_with_agent_types(&root, DAYS, SystemTime::now()))
+        {
             events = read.events;
             plan = yourowneval_core::init::plan(&files, &existing, &events, home_folder.as_deref());
         }
@@ -221,13 +229,27 @@ fn paste(file: &RulesFile, waiting: bool) -> String {
     if n == 0 || waiting {
         return String::new();
     }
-    let first = if n == 1 {
-        "1 rule is not checked yet. Your Claude can try to write a check for it.".to_string()
-    } else {
-        format!(
+    // `rules` lists all the rules not checked yet, also those with a refused
+    // check that Claude leaves out, so both numbers are told.
+    let all = file.unchecked().len();
+    let first = match (all - n, n) {
+        (0, 1) => {
+            "1 rule is not checked yet. Your Claude can try to write a check for it.".to_string()
+        }
+        (0, n) => format!(
             "{} rules are not checked yet. Your Claude can write checks for some of them.",
             number(n)
-        )
+        ),
+        (refused, others) => format!(
+            "{} rules are not checked yet. You refused a check for {} of them.\n{}",
+            number(all),
+            number(refused),
+            if others == 1 {
+                "Your Claude can try to write a check for the other one."
+            } else {
+                "Your Claude can write checks for some of the others."
+            }
+        ),
     };
     format!(
         "\n{first}\nPaste this in Claude Code. It uses some of your Claude limit, once:\n\n  \

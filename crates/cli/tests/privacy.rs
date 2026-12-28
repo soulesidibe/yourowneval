@@ -453,6 +453,44 @@ fn error_messages_show_no_private_part() {
     assert_private(&args, &home.run(&args));
 }
 
+/// A link to a log folder that does not open is told without its name and
+/// without its target.
+#[cfg(unix)]
+#[test]
+fn a_link_that_does_not_open_shows_no_name() {
+    let home = Home::new("links", Some(RULES));
+    let projects = home.path.join("claude/projects");
+    std::os::unix::fs::symlink(
+        "/work/hyenatarget/-work-zebrafolder",
+        projects.join("-work-hyenalink"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        home.path.join("gone/jackaltarget"),
+        projects.join("-work-zebrafolder/jackallink"),
+    )
+    .unwrap();
+    // show and init print the rule texts and the commands on purpose, so
+    // only the words of the links are looked for in them.
+    let commands: [&[&str]; 2] = [&["show", "no-npx"], &["init"]];
+    for args in OUTPUTS.iter().chain(commands.iter()) {
+        let args = [args, &ALL[..]].concat();
+        let text = home.run(&args);
+        if OUTPUTS.contains(&&args[..args.len() - 2]) {
+            assert_private(&args, &text);
+        }
+        for word in ["hyena", "jackal", "gone"] {
+            assert!(!text.contains(word), "args {args:?}: {text}");
+        }
+        if !args.contains(&"--json") {
+            assert!(
+                text.contains("2 linked log folders do not open"),
+                "args {args:?}: {text}"
+            );
+        }
+    }
+}
+
 /// `show` is the one command that prints the code of an edit, so that the
 /// user can see the break. It is not made to be shared.
 #[test]
