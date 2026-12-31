@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "yourowneval"
-version = "0.0.5"
+version = "0.1.0"
 dependencies = [
  "clap",
  "resvg",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "yourowneval_core"
-version = "0.0.5"
+version = "0.1.0"
 dependencies = [
  "glob",
  "memchr",

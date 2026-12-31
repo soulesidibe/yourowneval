@@ -23,4 +23,4 @@ skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 # takes two.
 unicode-width = { version = "0.2.3", default-features = false }
 # The logic of the tool.
-yourowneval_core = { version = "0.0.5", path = "../core" }
+yourowneval_core = { version = "0.1.0", path = "../core" }
