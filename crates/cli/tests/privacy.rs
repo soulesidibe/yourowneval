@@ -7,6 +7,8 @@ mod support;
 use std::fs;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use support::{To, below, links_permitted, symlink};
 
@@ -90,11 +92,30 @@ const CLAUDE_MD: &str = "- Never use npx, wombatrule\\n- Do not edit the sources
     - No animal in code, wombatrule\\n- Some files only by one agent, wombatrule\\n\
     - Run commands from the root, wombatrule\\n- Keep ibexjudgment short.\\n";
 
+/// Yesterday in UTC, like `2026-12-30`, so that each record is always inside
+/// the 30 days that `init` reads. Read once: all the records have one day.
+static DAY: LazyLock<String> = LazyLock::new(|| {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let days = (now.as_secs() / 86_400) as i64 - 1;
+    // Civil date from days since 1970-01-01, after Howard Hinnant.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+});
+
 /// A record of session `pangolinsession`, with the fields that every record
 /// of Claude Code has.
 fn record(uuid: &str, minute: u32, body: &str) -> String {
+    let day = &*DAY;
     format!(
-        "{{\"uuid\":\"{uuid}\",\"timestamp\":\"2026-12-01T09:{minute:02}:00.000Z\",\
+        "{{\"uuid\":\"{uuid}\",\"timestamp\":\"{day}T09:{minute:02}:00.000Z\",\
          \"sessionId\":\"pangolinsession\",\"cwd\":\"/work/narwhalcwd\",\
          \"gitBranch\":\"axolotlbranch\",{body}}}\n"
     )
